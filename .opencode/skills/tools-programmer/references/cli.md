@@ -16,9 +16,11 @@ The trusted plugin adapter uses `activity context --runtime ID --session ID --di
 
 ### Setup and recovery
 
-With explicit authorization, `tools-programmer --db /absolute/history.db sync opencode`
+With explicit authorization, `tools-programmer --db /absolute/history.db sync opencode [--opencode-bin /absolute/host]`
 runs `skill sync opencode`, `integration sync opencode`, and `mcp install opencode`
 in that order. It validates the selected database path before the first write,
+requires the selected installed V1 host to report exactly `1.18.30`, preflights
+owned paths and predictable component/config conflicts before writes,
 reports all completed component results, and returns a nonzero status plus
 `failed_step` when a later component fails. The operation is idempotent, keeps
 unrelated configuration, and reuses each component's atomic writes and
@@ -26,6 +28,29 @@ fail-closed conflict checks. It never opens or changes the database, edits
 `AGENTS.md`, installs dependencies, or installs/replaces the executable. Resolve
 the reported conflict and rerun, or use an individual component command when
 repairing setup separately.
+
+The default host is `opencode` resolved from PATH; an explicit host must have an
+absolute path. The direct `--version` probe has a mandatory 3-second deadline and
+8192-byte stdout cap during execution, with stderr discarded. Only a single
+`major.minor.patch` string (surrounding whitespace allowed) is accepted. Invalid,
+missing, failed, timed-out, oversized or unsupported results reject without setup
+writes. Use trusted installed executables: internal startup logs/directories may
+still be initialized. The selected executable version is not an active-service
+version or proof of installed compatibility. Standalone component commands do
+not acquire this new host requirement. Earlier successful steps remain applied
+if a later step fails; no global rollback is promised.
+
+`sync opencode-v2 [--opencode-bin /absolute/host]` recognizes the published host
+candidate `2.2.5`, then rejects with `integration_unavailable` before setup writes
+until #61 supplies the V2 bundle. Do not report V2 setup or runtime compatibility
+as complete. Actual-host probe and coexistence evidence requires #50; #62 consumes
+it. A V1 composite rejects native V2 `plugins`/`mcp.servers` destinations rather
+than mixing adapters. Dedicated global config roots do not disable other
+discovery layers; target-specific V2 skill/config ownership remains pending.
+
+Windows uses a kill-on-close Job Object with suspended-root assignment before
+execution, without an uncontained fallback; Linux uses a process group. Native
+Windows cleanup tests are pending and cross-compilation is not runtime proof.
 
 Skill sync does not install the plugin. With explicit installation authorization, run `tools-programmer --db /absolute/history.db integration sync opencode`. It publishes the binary's embedded runtime assets and declarations under the selected OpenCode config directory's `tools-programmer-integration/DIGEST/`, then atomically updates only the owned plugin URL in JSON/JSONC. It prefers `opencode.jsonc`, then `opencode.json`; legacy-only `config.json` requires manual resolution. Existing comments, permissions, agents, unrelated plugins and owned tuple policy options remain unchanged. New tuples contain only absolute binary/database options, not standing consent or permission grants.
 
@@ -69,7 +94,9 @@ Replace placeholders with verified values. Outcomes: `approved`, `changes_reques
 
 ## Explicit approval
 
-Before an authorized commit, run `tools-programmer project check --project demo` from the intended checkout. It checks effective author and committer (including environment overrides), local origin association, and the registered path when present. It never executes in stored paths, contacts GitHub or changes configuration. Require success in the commit's actual environment. Direct Git commits bypass this advisory check; commit-time identity overrides and preserved authors require separate verification. Do not install hooks or global enforcement without explicit authorization.
+Before an authorized commit, run `tools-programmer project check --project demo` from the intended checkout. It checks effective author and committer (including environment overrides), local origin association, and membership in the primary or explicitly authorized checkout roots. Legacy pathless registrations retain previous behavior until checkout authorization is configured. It never executes in stored paths, contacts GitHub or changes configuration. Require success in the commit's actual environment. Direct Git commits bypass this advisory check; commit-time identity overrides and preserved authors require separate verification. Do not install hooks or global enforcement without explicit authorization.
+
+For parallel worktrees, keep one project and database. After explicit consent for the exact project and target, use `tools-programmer project authorize-checkout --project demo --path /absolute/worktree --authorized`. It validates origin and both identities twice and adds the canonical root without displacing existing checkouts. Sharing Git common state alone grants nothing. `project checkouts --project demo` lists primary and additional roots read-only. `project revoke-checkout --project demo --path /absolute/worktree --authorized` removes an additional recorded root, even if it no longer exists; use the exact root, not a subdirectory. The primary root requires rebind instead. Activity discovery recognizes all authorized roots; project identity, policy and history remain shared. Real changes append an audit and advance `checkout_revision`, staling previous plans even after revoke/re-authorize; no-ops leave revision unchanged. Unresolved operations remain untouched. Never infer consent from a failure or automate authorization to bypass a check. Native commands only; no new MCP mutation capability. Checks detect concurrent policy changes but cannot reserve a later external commit.
 
 To explicitly move an existing registered checkout, run `tools-programmer project rebind-checkout --project demo --path /absolute/checkout`. The target may be a symlink, subdirectory or linked non-bare worktree; its canonical Git root is stored. The command verifies local origin and effective author/committer at the target, without Git writes, gh or changing configuration. It preserves history, appends one local audit row on a changed path (none for a no-op), and fails if project policy changes during validation. Old plans are immutable and require replanning; unresolved intents remain eligible for read-only reconciliation. This does not replace the pre-commit check in the intended checkout.
 
@@ -87,7 +114,7 @@ tools-programmer project rebind-checkout --project demo --path /absolute/checkou
 tools-programmer project check --project demo
 ```
 
-The native operation checks the actual origin and both effective author/committer, including environment overrides, against the proposed tuple twice. Revalidation immediately precedes an atomic full-policy comparison and tuple/audit write; stale policy or checkout evidence rejects. Missing consent, invalid tuples, wrong origin or either identity mismatch cannot change policy/change history. Audit failure rolls back the tuple change. Ordinary writable opening can additively migrate state even if validation later fails; current read-only checks/MCP require schema v7.
+The native operation checks the actual origin and both effective author/committer, including environment overrides, against the proposed tuple twice. Revalidation immediately precedes an atomic full-policy comparison and tuple/audit write; stale policy or checkout evidence rejects. Missing consent, invalid tuples, wrong origin or either identity mismatch cannot change policy/change history. Audit failure rolls back the tuple change. Ordinary writable opening can additively migrate state even if validation later fails; current read-only checks/MCP require schema v8. Migrate explicitly with an ordinary writable command such as `project list`; read-only check/MCP never migrates.
 
 `changed` preserves project identity, unique origin, repository/host, GitHub login, other policy, checkout mapping and all history. Exactly one append-only private `identity_changes` row records prior/new tuple, actual `native_cli_explicit_flag` provenance, UTC time and successful validation outcome. No human actor is invented. Receipt/error output omits raw checkout and identity diagnostics. `no_op` still validates and returns an auditable receipt ID/time/provenance/validation/revision with no change audit ID; retain it if needed. No-op receipts are not persisted, and no policy/history rewrite or duplicate change entry occurs.
 
