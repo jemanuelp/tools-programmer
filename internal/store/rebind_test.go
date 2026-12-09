@@ -13,6 +13,40 @@ import (
 	"tools-programmer/internal/core"
 )
 
+func TestRepositoryRebindDoesNotReviveOldPolicy(t *testing.T) {
+	s, _ := openTest(t)
+	register(t, s, "one")
+	ctx := context.Background()
+	prior, err := s.Project("one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := t.TempDir(), t.TempDir()
+	bind := func(previous core.Project, path string) core.Project {
+		t.Helper()
+		p, err := s.RebindRepository(ctx, previous, path, filepath.Join(path, ".git"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	first := bind(prior, a)
+	returned := bind(bind(first, b), a)
+	if returned.CommonGitDir != first.CommonGitDir || returned.RepositoryRevision != first.RepositoryRevision+2 {
+		t.Fatalf("repository revision did not track A → B → A: first=%+v returned=%+v", first, returned)
+	}
+	if _, err := s.RebindRepository(ctx, first, b, filepath.Join(b, ".git")); err == nil {
+		t.Fatal("stale repository revision accepted")
+	}
+	if same := bind(returned, a); same != returned {
+		t.Fatalf("no-op modified repository policy: %+v", same)
+	}
+	events, err := s.CheckoutRebindings("one")
+	if err != nil || len(events) != 3 || events[2].CommonGitDirBefore != filepath.Join(b, ".git") || events[2].CommonGitDirAfter != filepath.Join(a, ".git") {
+		t.Fatalf("unexpected binding audit: %+v (%v)", events, err)
+	}
+}
+
 func TestRebindCASAuditAndHistory(t *testing.T) {
 	s, _ := openTest(t)
 	register(t, s, "one")
@@ -132,7 +166,7 @@ func TestV5ToV6PreservesProjectAndPlan(t *testing.T) {
 	if err := s.SavePlan(core.Plan{ID: "legacy", Project: project}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec("DROP TABLE review_reports; DROP TABLE identity_changes; DROP TABLE checkout_rebindings; PRAGMA user_version=5"); err != nil {
+	if _, err := s.DB.Exec(removeRepositoryBinding + "DROP TABLE review_reports; DROP TABLE identity_changes; DROP TABLE checkout_rebindings; PRAGMA user_version=5"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()

@@ -54,7 +54,7 @@ func TestReviewReportExactHistoryAndLegacyVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 	base, head, next := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	_, err = db.DB.Exec(`DROP TABLE review_reports; PRAGMA user_version=8;
+	_, err = db.DB.Exec(removeRepositoryBinding+`DROP TABLE review_reports; PRAGMA user_version=8;
 		INSERT INTO projects(name,repo,path,allow_no_checks,created_at) VALUES('p','github.com/owner/repo','/legacy',0,'legacy');
 		INSERT INTO project_checkouts(project,path) VALUES('p','/parallel');
 		INSERT INTO local_reviews(project,pr,sha,reviewer,method,outcome,summary,evidence,recorded_at)

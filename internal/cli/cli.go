@@ -37,7 +37,7 @@ mcp serve       [--enable-project-registration] [--enable-issue-estimates] [--en
 mcp install     opencode (register this executable; no database open or gh)
 project add     --name NAME --repo [HOST/]OWNER/REPO --github-login LOGIN --git-name NAME --git-email EMAIL [--path DIR] [--allow-no-checks]
 project bind    --project NAME --repo [HOST/]OWNER/REPO --github-login LOGIN --git-name NAME --git-email EMAIL
-project rebind-checkout --project NAME --path DIR (absolute target; preserves history)
+project rebind-checkout --project NAME --path DIR (absolute target; binds its local repository and linked worktrees)
 project authorize-checkout --project NAME --path DIR --authorized (add a checkout without replacing others)
 project checkouts --project NAME (read-only authorized checkout listing)
 project revoke-checkout --project NAME --path DIR --authorized (remove an additional checkout)
@@ -352,12 +352,10 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 		var p core.Project
 		p, err = db.Project(project)
 		if err == nil {
-			validated := p
-			validated.Path = ""
 			var check gitidentity.Result
-			check, err = gitidentity.CheckAt(ctx, validated, path)
+			check, err = gitidentity.CheckForRebind(ctx, p, path)
 			if err == nil {
-				data, err = db.RebindCheckout(ctx, p, check.Checkout)
+				data, err = db.RebindRepository(ctx, p, check.Checkout, check.CommonGitDir)
 			}
 		}
 	case "project list":

@@ -128,7 +128,7 @@ func TestCheckoutMigrationPreservesVersion7Project(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec("DROP TABLE review_reports; DROP TABLE project_checkouts; DROP TABLE checkout_changes; PRAGMA user_version=7"); err != nil {
+	if _, err := s.DB.Exec(removeRepositoryBinding + "DROP TABLE review_reports; DROP TABLE project_checkouts; DROP TABLE checkout_changes; PRAGMA user_version=7"); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
