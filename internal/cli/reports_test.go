@@ -51,8 +51,9 @@ func TestReviewReportExactHistoryAndLegacyVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 	base, head, next := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	_, err = db.DB.Exec(`DROP TABLE review_reports; PRAGMA user_version=7;
+	_, err = db.DB.Exec(`DROP TABLE review_reports; PRAGMA user_version=8;
 		INSERT INTO projects(name,repo,path,allow_no_checks,created_at) VALUES('p','github.com/owner/repo','/legacy',0,'legacy');
+		INSERT INTO project_checkouts(project,path) VALUES('p','/parallel');
 		INSERT INTO local_reviews(project,pr,sha,reviewer,method,outcome,summary,evidence,recorded_at)
 		VALUES('p',1,?,'reviewer','manual','approved','summary','legacy evidence','legacy');`, head)
 	db.Close()
@@ -102,6 +103,10 @@ func TestReviewReportExactHistoryAndLegacyVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	var checkout string
+	if err := db.DB.QueryRow(`SELECT path FROM project_checkouts WHERE project='p'`).Scan(&checkout); err != nil || checkout != "/parallel" {
+		t.Fatalf("authorized checkout changed: %q (%v)", checkout, err)
+	}
 	reviews, err := db.Reviews("p", 1)
 	if err != nil || len(reviews) != 1 || reviews[0].Evidence != "legacy evidence" {
 		t.Fatalf("legacy history changed: %+v (%v)", reviews, err)
