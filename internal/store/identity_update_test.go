@@ -233,7 +233,7 @@ func TestV6IdentityMigrationKeepsLegacyPlanValidUntilChange(t *testing.T) {
 	register(t, s, "one")
 	p, _ := s.Project("one")
 	// Omitted revision in a pre-v7 plan decodes to zero; no plan rewrite.
-	if _, err := s.DB.Exec(`INSERT INTO plans VALUES('legacy','one',?); DROP TABLE identity_changes; PRAGMA user_version=6;`, `{"id":"legacy","project":{"name":"one","repository":"`+p.Repo+`","origin_url":"`+p.OriginURL+`","created_at":"`+p.CreatedAt+`","expected_github_login":"reviewer","expected_git_name":"Review User","expected_git_email":"review@example.com"}}`); err != nil {
+	if _, err := s.DB.Exec(`INSERT INTO plans VALUES('legacy','one',?); DROP TABLE review_reports; DROP TABLE identity_changes; PRAGMA user_version=6;`, `{"id":"legacy","project":{"name":"one","repository":"`+p.Repo+`","origin_url":"`+p.OriginURL+`","created_at":"`+p.CreatedAt+`","expected_github_login":"reviewer","expected_git_name":"Review User","expected_git_email":"review@example.com"}}`); err != nil {
 		t.Fatal(err)
 	}
 	s.Close()
