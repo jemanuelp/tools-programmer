@@ -39,6 +39,44 @@ type criterion struct {
 }
 
 var reportIssue = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`)
+var reportField = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// Check decoded member names before trusting the struct decoder's last value.
+// All v1 field names are lowercase ASCII; reject case-insensitive aliases.
+func checkReportFields(d *json.Decoder) error {
+	token, err := d.Token()
+	if err != nil {
+		return err
+	}
+	switch token {
+	case json.Delim('{'):
+		seen := make(map[string]bool)
+		for d.More() {
+			token, err := d.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := token.(string)
+			if !ok || !reportField.MatchString(key) || seen[key] {
+				return core.Fail("invalid_input", "duplicate or noncanonical JSON field")
+			}
+			seen[key] = true
+			if err := checkReportFields(d); err != nil {
+				return err
+			}
+		}
+	case json.Delim('['):
+		for d.More() {
+			if err := checkReportFields(d); err != nil {
+				return err
+			}
+		}
+	default:
+		return nil
+	}
+	_, err = d.Token()
+	return err
+}
 
 func parseReviewReport(in io.Reader, scope reportRange, issue string) (reviewReport, error) {
 	var r reviewReport
@@ -51,6 +89,9 @@ func parseReviewReport(in io.Reader, scope reportRange, issue string) (reviewRep
 	d.DisallowUnknownFields()
 	if d.Decode(&r) != nil || d.Decode(new(any)) != io.EOF || r.Version != 1 {
 		return r, core.Fail("invalid_input", "expected one version 1 review report")
+	}
+	if err := checkReportFields(json.NewDecoder(bytes.NewReader(b))); err != nil {
+		return r, err
 	}
 	if r.reportRange != scope || r.Issue != issue {
 		return r, core.Fail("invalid_input", "report identity does not match requested identity")

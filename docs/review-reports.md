@@ -10,7 +10,8 @@ tools-programmer review report list --project example --pr 42 \
   --base "$BASE" --candidate "$CANDIDATE"
 ```
 
-Version 1 accepts one JSON document (at most 1 MiB):
+Version 1 accepts one JSON document (at most 1 MiB). Use field names exactly
+as shown; duplicate fields and case variants are rejected.
 
 ```json
 {
