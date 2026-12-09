@@ -50,6 +50,9 @@ pr list         --project NAME
 review record   --project NAME --pr N --sha FULL_SHA --reviewer NAME --method METHOD
                 --outcome approved|changes_requested|incomplete [--summary TEXT] [--evidence TEXT]
 review list     --project NAME [--pr N]
+review report import --project NAME --pr N --base FULL_SHA --candidate FULL_SHA --issue OWNER/REPO#N
+                     Reads a versioned report from stdin.
+review report list   --project NAME --pr N --base FULL_SHA --candidate FULL_SHA
 approval plan   --project NAME --prs 1,2
 approval show   --id PLAN_ID
 approval apply  --id PLAN_ID
@@ -129,6 +132,14 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 		return emit(nil, core.Fail("invalid_input", "expected command and subcommand; use --help"))
 	}
 	command := remaining[0] + " " + remaining[1]
+	if command == "review report" {
+		if len(remaining) >= 3 && len(remaining) <= 4 && (remaining[len(remaining)-1] == "--help" || remaining[len(remaining)-1] == "-h") {
+			fmt.Fprint(out, help)
+			return 0
+		}
+		data, err := runReviewReport(ctx, *dbPath, remaining[2:], in)
+		return emit(data, err)
+	}
 	if remaining[0] == "integration" {
 		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
 			fmt.Fprint(out, help)

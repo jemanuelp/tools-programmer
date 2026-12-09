@@ -126,8 +126,8 @@ func open(path string, readOnly, initialize bool) (*Store, error) {
 	if !initialize {
 		var version int
 		err = db.QueryRow("PRAGMA user_version").Scan(&version)
-		if err == nil && version != 8 {
-			err = core.Fail("identity_unbound", "access requires existing schema v8 state; migrate and explicitly bind legacy projects first")
+		if err == nil && version != 9 {
+			err = core.Fail("identity_unbound", "access requires existing schema v9 state; migrate and explicitly bind legacy projects first")
 		}
 	} else {
 		err = s.migrate()
@@ -151,7 +151,7 @@ func (s *Store) migrate() error {
 	if err := s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 8 {
+	if version > 9 {
 		return core.Fail("newer_schema", "database schema is newer than this binary; upgrade the binary")
 	}
 	if version == 0 {
@@ -207,6 +207,16 @@ CREATE INDEX IF NOT EXISTS checkout_changes_project ON checkout_changes(project)
 CREATE TRIGGER IF NOT EXISTS checkout_changes_no_update BEFORE UPDATE ON checkout_changes BEGIN SELECT RAISE(ABORT, 'checkout changes are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS checkout_changes_no_delete BEFORE DELETE ON checkout_changes BEGIN SELECT RAISE(ABORT, 'checkout changes are append-only'); END;
 PRAGMA user_version=8;`); err != nil {
+			return err
+		}
+	}
+	if version < 9 {
+		if _, err := s.DB.Exec(`CREATE TABLE review_reports(
+id INTEGER PRIMARY KEY, project TEXT NOT NULL REFERENCES projects(name),
+pr INTEGER NOT NULL CHECK(pr>0), effective_base_sha TEXT NOT NULL, candidate_sha TEXT NOT NULL,
+payload TEXT NOT NULL, imported_at TEXT NOT NULL);
+CREATE INDEX review_reports_range ON review_reports(project,pr,effective_base_sha,candidate_sha,id);
+PRAGMA user_version=9;`); err != nil {
 			return err
 		}
 	}
