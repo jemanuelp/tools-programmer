@@ -40,9 +40,27 @@ jobs:
           go mod download
           go test ./internal/lab ./internal/cli ./internal/mcpserver
           go build -trimpath -o bin/tools-programmer-lab ./cmd/tools-programmer-lab
+      - name: Download the optional pinned APT bundle
+        if: ${{ vars.LAB_APT_BUNDLE_RELEASE_TAG != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAB_APT_BUNDLE_RELEASE_TAG: ${{ vars.LAB_APT_BUNDLE_RELEASE_TAG }}
+        run: |
+          dir="$RUNNER_TEMP/lab-apt-bundle"
+          mkdir -m 700 "$dir"
+          gh release download --repo "$GITHUB_REPOSITORY" \
+            --dir "$dir" --pattern ubuntu-snapshot-20260910T000000Z-amd64.tar.gz \
+            -- "$LAB_APT_BUNDLE_RELEASE_TAG"
       - name: Explicit network-enabled image preparation
         timeout-minutes: 12
-        run: bin/tools-programmer-lab prepare --source .
+        env:
+          LAB_APT_BUNDLE_RELEASE_TAG: ${{ vars.LAB_APT_BUNDLE_RELEASE_TAG }}
+        run: |
+          args=(prepare --source .)
+          if [ -n "$LAB_APT_BUNDLE_RELEASE_TAG" ]; then
+            args+=(--apt-bundle "$RUNNER_TEMP/lab-apt-bundle/ubuntu-snapshot-20260910T000000Z-amd64.tar.gz")
+          fi
+          bin/tools-programmer-lab "${args[@]}"
       - name: Selected isolated runtime scenarios
         timeout-minutes: 11
         run: bin/tools-programmer-lab run --source . --output "$RUNNER_TEMP/lab-report" --scenarios "$SCENARIOS" --timeout 10m

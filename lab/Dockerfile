@@ -1,21 +1,42 @@
-FROM --platform=linux/amd64 ubuntu:24.04@sha256:a61567bd31828687156d735ea8eb01ba4e37636e225dd6a48ba94136a70d9d61
+ARG LAB_APT_STAGE=lab-apt-online
+FROM --platform=linux/amd64 ubuntu:24.04@sha256:a61567bd31828687156d735ea8eb01ba4e37636e225dd6a48ba94136a70d9d61 AS lab-base
+
+FROM lab-base AS lab-apt-online
 
 # BuildKit verifies HTTPS and the pinned Mozilla/curl PEM before APT exists as
 # a TLS client. No host trust is copied; ca-certificates later replaces this file.
 ADD --checksum=sha256:f66dff1bdf8f96060b8177976f8b7d9254bc89bc4db933d769f7384d28480bc9 --chmod=0644 https://curl.se/ca/cacert-2026-08-13.pem /etc/ssl/certs/ca-certificates.crt
 
-# A dated, signed Ubuntu snapshot pins the complete apt dependency resolution.
+# A dated, signed Ubuntu snapshot pins APT dependency resolution. The image uses
+# only main packages; do not fetch universe indexes or install from partial lists.
 # No runtime installation is permitted. Updating this date is a reviewed upgrade.
 # Remote ADD also gives its newly created parent directories mode 0644 here.
 # Preserve the file's read mode, but allow the unprivileged _apt user to traverse.
 RUN chmod 0755 /etc/ssl /etc/ssl/certs && \
     rm -f /etc/apt/sources.list.d/ubuntu.sources && \
-    printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20260910T000000Z noble main universe' \
-      'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20260910T000000Z noble-updates main universe' \
-      'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20260910T000000Z noble-security main universe' > /etc/apt/sources.list && \
-    apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt update && \
+    printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20260910T000000Z noble main' \
+      'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20260910T000000Z noble-updates main' \
+      'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20260910T000000Z noble-security main' > /etc/apt/sources.list && \
+    apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt -o APT::Update::Error-Mode=any update && \
     apt-get -o Acquire::https::CaInfo=/etc/ssl/certs/ca-certificates.crt install -y --no-install-recommends ca-certificates curl xz-utils git && \
     dpkg-query -W > /opt-apt-versions.txt && rm -rf /var/lib/apt/lists/*
+
+FROM lab-base AS lab-apt-offline
+# The build context contains only the pinned archive, not the checkout. APT
+# still verifies the Ubuntu archive signatures and the referenced package hashes.
+RUN --mount=type=bind,from=lab-apt-bundle,target=/mnt/lab-apt,ro \
+    printf '%s  %s\n' ceb66b932db4c903b849c3c269a36e6d61be499f283833686e1d8f6df34098d7 /mnt/lab-apt/snapshot.tar.gz | sha256sum -c - && \
+    mkdir /opt/lab-apt-cache && tar -xzf /mnt/lab-apt/snapshot.tar.gz -C /opt/lab-apt-cache snapshot && \
+    chmod -R a+rX /opt/lab-apt-cache/snapshot && \
+    rm -f /etc/apt/sources.list.d/ubuntu.sources && \
+    printf '%s\n' 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg check-valid-until=no] file:/opt/lab-apt-cache/snapshot/ noble main' \
+      'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg check-valid-until=no] file:/opt/lab-apt-cache/snapshot/ noble-updates main' \
+      'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg check-valid-until=no] file:/opt/lab-apt-cache/snapshot/ noble-security main' > /etc/apt/sources.list && \
+    apt-get -o APT::Update::Error-Mode=any -o Acquire::Languages=none -o Acquire::CompressionTypes::Order=uncompressed -o Acquire::IndexTargets::deb::Packages::CompressionTypes=uncompressed update && \
+    apt-get install -y --no-install-recommends ca-certificates curl xz-utils git && \
+    dpkg-query -W > /opt-apt-versions.txt && rm -rf /var/lib/apt/lists/* /opt/lab-apt-cache && rm -f /etc/apt/sources.list
+
+FROM ${LAB_APT_STAGE} AS lab
 
 RUN curl -fsSL https://go.dev/dl/go1.26.8.linux-amd64.tar.gz -o /tmp/go.tgz && \
     echo 'd0f743b33e8d8945e6b1f432edd15785c70507121d6e2a723b21285eddf8b57b  /tmp/go.tgz' | sha256sum -c - && \
