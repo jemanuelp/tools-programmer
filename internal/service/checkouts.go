@@ -75,13 +75,13 @@ func (s *Service) ChangeCheckout(ctx context.Context, project, path string, add,
 	if err != nil {
 		return store.CheckoutChange{}, err
 	}
-	if p.CommonGitDir != "" {
-		return store.CheckoutChange{}, core.Fail("checkout_policy", "the project uses repository-wide checkout authorization; use an explicit rebind to change repositories")
-	}
 	if !add {
 		// Revoke the recorded authorization key, not its current symlink target.
-		// This also works after deletion or replacement of the original directory.
+		// Legacy roots still affect activity even after binding a Git common directory.
 		return s.Store.ChangeCheckout(ctx, p, filepath.Clean(path), false, nil)
+	}
+	if p.CommonGitDir != "" {
+		return store.CheckoutChange{}, core.Fail("checkout_policy", "the project uses repository-wide checkout authorization; use an explicit rebind to change repositories")
 	}
 	validation := p
 	validation.Path = ""

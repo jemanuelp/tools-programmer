@@ -40,7 +40,7 @@ project bind    --project NAME --repo [HOST/]OWNER/REPO --github-login LOGIN --g
 project rebind-checkout --project NAME --path DIR (absolute target; binds its local repository and linked worktrees)
 project authorize-checkout --project NAME --path DIR --authorized (add a checkout without replacing others)
 project checkouts --project NAME (read-only authorized checkout listing)
-project revoke-checkout --project NAME --path DIR --authorized (remove an additional checkout)
+project revoke-checkout --project NAME --path DIR --authorized (remove an additional or legacy activity checkout)
 project update-git-identity --project NAME --git-name NAME --git-email EMAIL --path DIR --authorized
 project origin  --project NAME --repo [HOST/]OWNER/REPO --origin-url URL (explicit association; never changes Git origin)
 project check   --project NAME (read-only effective Git author/committer in current checkout)

@@ -77,6 +77,24 @@ func TestRepositoryBindingAllowsFutureWorktrees(t *testing.T) {
 		t.Chdir(other)
 		run(t, 1, "checkout_mismatch", "check", "--project", "demo")
 	})
+	t.Run("legacy activity mapping can be revoked", func(t *testing.T) {
+		checkActivity := func(want string) {
+			t.Helper()
+			var out bytes.Buffer
+			args := []string{"--db", db, "activity", "context", "--runtime", "test", "--session", "session", "--directory", other}
+			code := Run(context.Background(), args, &out, forbiddenRunner{t})
+			if code != 0 || !strings.Contains(out.String(), `"project_resolution": "`+want+`"`) {
+				t.Fatalf("activity resolution: exit %d, want %q: %s", code, want, out.String())
+			}
+		}
+		checkActivity("matched")
+		run(t, 1, "authorization_required", "revoke-checkout", "--project", "demo", "--path", other)
+		checkActivity("matched")
+		run(t, 0, `"action": "revoked"`, "revoke-checkout", "--project", "demo", "--path", other, "--authorized")
+		checkActivity("unavailable")
+		t.Chdir(sibling)
+		run(t, 0, `"matches": true`, "check", "--project", "demo")
+	})
 	t.Run("effective committer", func(t *testing.T) {
 		t.Chdir(sibling)
 		t.Setenv("GIT_COMMITTER_EMAIL", "other@example.com")
