@@ -6,7 +6,7 @@ import { createReadOperation } from "./bounded-fetch.mjs";
 export async function withReadClient({ baseUrl, headers, fetch, signal }, read) {
   const operation = createReadOperation(fetch, { signal });
   try {
-    return await read(OpenCode.make({ baseUrl, headers, fetch: operation.fetch }));
+    return await operation.run(() => read(OpenCode.make({ baseUrl, headers, fetch: operation.fetch })));
   } finally {
     operation.dispose();
   }

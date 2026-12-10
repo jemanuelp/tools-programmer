@@ -32,6 +32,40 @@ test("one operation permits exactly nine requests and has no further side effect
   } finally { operation.dispose(); }
 });
 
+test("rejects a write from either a Request or its method override", async () => {
+  for (const [request, init] of [
+    [new Request(url, { method: "POST" }), undefined],
+    [new Request(url), { method: "DELETE" }],
+  ]) {
+    let calls = 0;
+    const operation = createReadOperation(async () => { calls++; return response(1); });
+    try {
+      await assert.rejects(operation.fetch(request, init), /write_method_rejected/);
+      assert.equal(calls, 0);
+    } finally {
+      operation.dispose();
+    }
+  }
+});
+
+test("dispatch uses the method that passed the read-only check", async () => {
+  const observed = [];
+  const operation = createReadOperation(async (input, init) => {
+    observed.push(new Request(input, init).method);
+    return response(1);
+  });
+  try {
+    const init = { method: "get" };
+    const pending = operation.fetch(url, init);
+    init.method = "POST";
+    await pending;
+    await operation.fetch(new Request(url, { method: "HEAD" }));
+    assert.deepEqual(observed, ["GET", "HEAD"]);
+  } finally {
+    operation.dispose();
+  }
+});
+
 test("successful responses enforce the one MiB boundary during streaming", async () => {
   for (const size of [1024 * 1024, 1024 * 1024 + 1]) {
     let cancelled = false;

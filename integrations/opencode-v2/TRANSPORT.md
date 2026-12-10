@@ -22,8 +22,12 @@ or establish complete plugin compilation.
 `withReadClient` requires an explicitly authorized endpoint, authentication headers
 and injected fetch. Each invocation has one shared 9-request/3-second budget,
 1 MiB per successful response and 2 MiB aggregate. The deadline starts when the
-operation is created. Redirects are rejected and non-success bodies are cancelled
-without parsing their content. Caller/request aborts and disposal interrupt reads.
+operation is created and includes the entire read callback, not only its HTTP
+requests. A caller abort or timeout rejects the operation even if the callback
+is still pending. Only `GET` and `HEAD` reach the injected fetch; the check uses
+the effective request method, including any override. Redirects are rejected and
+non-success bodies are cancelled without parsing their content. Request aborts
+and disposal still interrupt transport reads.
 
 The plugin's native context does not expose an authenticated HTTP transport.
 This helper must not be wired using ambient credentials or service discovery.
