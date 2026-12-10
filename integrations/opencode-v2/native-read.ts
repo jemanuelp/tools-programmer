@@ -13,7 +13,7 @@ export async function withNativeRead<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal;
-  const deadline = Date.now() + DEADLINE_MS;
+  const deadline = performance.now() + DEADLINE_MS;
   const timer = setTimeout(() => controller.abort(new Error("operation_timeout")), DEADLINE_MS);
   let requests = 0;
   let aggregate = 0;
@@ -24,7 +24,7 @@ export async function withNativeRead<T>(
   };
   const check = () => {
     signal.throwIfAborted();
-    if (Date.now() >= deadline) fail("operation_timeout");
+    if (performance.now() >= deadline) fail("operation_timeout");
   };
   const wait = <V>(promise: Promise<V>): Promise<V> => new Promise((resolve, reject) => {
     const abort = () => { signal.removeEventListener("abort", abort); reject(signal.reason); };
@@ -96,7 +96,10 @@ export async function withNativeRead<T>(
   };
   try {
     check();
-    return await wait(Promise.resolve().then(() => { check(); return operation(read); }));
+    const value = await wait(Promise.resolve().then(() => { check(); return operation(read); }));
+    // A completed callback can settle before a queued deadline timer runs.
+    check();
+    return value;
   } finally {
     clearTimeout(timer);
     controller.abort(new Error("operation_disposed"));
