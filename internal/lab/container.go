@@ -110,6 +110,9 @@ func (e *BuildFailure) Error() string {
 
 // PrepareDiagnostic never formats an arbitrary error containing local paths.
 func PrepareDiagnostic(err error) string {
+	if errors.Is(err, errAPTBundle) {
+		return "lab_prepare_failed cause=invalid_apt_bundle; supply the exact pinned archive from outside the source checkout"
+	}
 	var failure *BuildFailure
 	if errors.As(err, &failure) {
 		return failure.Error()
@@ -358,6 +361,24 @@ func ContainerArgs(image, run string, scenarios []string, interactive bool, time
 }
 
 func Prepare(ctx context.Context, root, image string) error {
+	return PrepareWithAPTBundle(ctx, root, image, "")
+}
+
+// PrepareWithAPTBundle optionally uses the verified bundle instead of live APT
+// downloads. An empty bundle path keeps the default online build.
+func PrepareWithAPTBundle(ctx context.Context, root, image, bundle string) error {
+	var bundleDir string
+	if bundle != "" {
+		var err error
+		bundleDir, err = os.MkdirTemp("", "tools-programmer-lab-apt-")
+		if err != nil {
+			return errors.New("build_directory")
+		}
+		defer os.RemoveAll(bundleDir)
+		if err := stageAPTBundle(root, bundle, bundleDir, aptBundleSHA256); err != nil {
+			return err
+		}
+	}
 	tmp, err := os.MkdirTemp("", "tools-programmer-lab-build-")
 	if err != nil {
 		return errors.New("build_directory")
@@ -366,7 +387,7 @@ func Prepare(ctx context.Context, root, image string) error {
 	if _, err := Snapshot(ctx, root, tmp); err != nil {
 		return err
 	}
-	return (dockerCLI{}).Run(ctx, nil, io.Discard, "build", "--progress=plain", "--platform=linux/amd64", "--tag", image, "--file", filepath.Join(tmp, "lab/Dockerfile"), tmp)
+	return (dockerCLI{}).Run(ctx, nil, io.Discard, prepareBuildArgs(image, tmp, bundleDir)...)
 }
 
 // Only this exact static prompt may cross the live stdout boundary. Raw runtime

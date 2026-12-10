@@ -83,6 +83,57 @@ func TestVerifiedTrustBootstrapPrecedesHTTPSAPT(t *testing.T) {
 	}
 }
 
+func TestAPTPreparationRequiresCompleteMainIndexes(t *testing.T) {
+	b, err := os.ReadFile("../../lab/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipe := string(b)
+	const snapshot = "https://snapshot.ubuntu.com/ubuntu/20260910T000000Z"
+	for _, suite := range []string{"noble", "noble-updates", "noble-security"} {
+		if !strings.Contains(recipe, snapshot+" "+suite+" main'") {
+			t.Errorf("%s does not use only the pinned main component", suite)
+		}
+	}
+	if strings.Contains(recipe, " main universe") {
+		t.Error("APT still downloads the unused universe indexes")
+	}
+	update := strings.Index(recipe, "-o APT::Update::Error-Mode=any update &&")
+	install := strings.Index(recipe, "install -y --no-install-recommends ca-certificates curl xz-utils git")
+	if update < 0 || install < 0 || update > install {
+		t.Error("APT install is not gated on a complete index refresh")
+	}
+}
+
+func TestOfflineAPTStageKeepsBundleAndSignatureChecks(t *testing.T) {
+	b, err := os.ReadFile("../../lab/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipe := string(b)
+	tail, ok := strings.CutPrefix(recipe, "ARG LAB_APT_STAGE=lab-apt-online\n")
+	if !ok {
+		t.Fatal("the default build must use online APT")
+	}
+	_, start, ok := strings.Cut(tail, "FROM lab-base AS lab-apt-offline\n")
+	if !ok {
+		t.Fatal("missing offline APT stage from the pinned base")
+	}
+	stage, _, ok := strings.Cut(start, "\nFROM ${LAB_APT_STAGE} AS lab")
+	if !ok || strings.Contains(stage, "https://") {
+		t.Fatal("offline APT stage must not use a remote package source")
+	}
+	digest := strings.Index(stage, aptBundleSHA256+" /mnt/lab-apt/snapshot.tar.gz | sha256sum -c -")
+	extract := strings.Index(stage, "tar -xzf /mnt/lab-apt/snapshot.tar.gz")
+	if digest < 0 || extract < 0 || digest > extract {
+		t.Fatal("bundle digest must be checked before extraction")
+	}
+	if strings.Count(stage, "signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg") != 3 ||
+		!strings.Contains(stage, "APT::Update::Error-Mode=any") {
+		t.Fatal("offline APT must verify all three signed indices before installation")
+	}
+}
+
 func TestCATrustPathsHaveSeparateDirectoryAndFileModes(t *testing.T) {
 	b, err := os.ReadFile("../../lab/Dockerfile")
 	if err != nil {

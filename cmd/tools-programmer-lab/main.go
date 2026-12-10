@@ -38,12 +38,17 @@ func run() int {
 	}
 	f := flag.NewFlagSet("lab", flag.ContinueOnError)
 	source := f.String("source", ".", "Exact checkout to build, including nonignored development files")
+	aptBundle := f.String("apt-bundle", "", "Verified pinned APT archive outside the source checkout (prepare only)")
 	output := f.String("output", "", "New private report directory (required for run)")
 	image := f.String("image", lab.DefaultImage, "Explicitly prepared local image")
 	scenarios := f.String("scenarios", "contracts,permission-denial,egress", "Comma-separated scenario IDs")
 	interactive := f.Bool("interactive", false, "Read actual human decisions from the controlling terminal")
 	timeout := f.Duration("timeout", 10*time.Minute, "Global deadline, including offline builds")
 	if f.Parse(os.Args[2:]) != nil || f.NArg() != 0 {
+		return 2
+	}
+	if action != "prepare" && *aptBundle != "" {
+		fmt.Fprintln(os.Stderr, "apt_bundle_prepare_only")
 		return 2
 	}
 	if action == "list" {
@@ -60,7 +65,7 @@ func run() int {
 	if action == "prepare" {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 		defer cancel()
-		if err := lab.Prepare(ctx, *source, *image); err != nil {
+		if err := lab.PrepareWithAPTBundle(ctx, *source, *image, *aptBundle); err != nil {
 			fmt.Fprintln(os.Stderr, lab.PrepareDiagnostic(err))
 			return 1
 		}
