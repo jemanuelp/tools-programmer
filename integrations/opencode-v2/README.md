@@ -69,12 +69,16 @@ three-second operation and checks at most 1 MiB of serialized JSON per return an
 2 MiB total. It rejects cycles, accessors, incomplete values, sparse arrays and
 excessive nesting instead of treating them as empty snapshots. A timeout bounds
 the caller even if a native implementation ignores the supplied abort signal.
+A final monotonic deadline check rejects a result that arrives before the
+timer runs but after the budget expires.
 This cannot prevent allocations or force cancellation inside OpenCode itself:
 it bounds this adapter's consumption of already-materialized objects. Redirect
 and HTTP error-body rules do not apply to this boundary; native errors propagate.
 
 `readNativeSession` uses the released native `session.get` method and validates
 the actual ID, project, optional parent and absolute session-specific location.
+It snapshots those fields from their own enumerable data descriptors rather
+than invoking getters or rereading validated values.
 It has no plugin-location fallback and does not cache identity across moves.
 Stable wait snapshots and native-event parity are still pending. #60 owns setup/configuration and #50
 owns separately authorized installed-host evidence; neither is completed here.

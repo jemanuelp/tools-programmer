@@ -64,6 +64,16 @@ test("native operation aborts owned work and releases its reader after callback 
   assert.equal(invoked, false);
 });
 
+test("a result completed after the deadline is rejected before the timer can run", async () => {
+  const started = performance.now();
+  await assert.rejects(withNativeRead(undefined, async (read) => {
+    const snapshot = await read(async () => ({ valid: true }));
+    // Simulate synchronous processing that keeps the timer callback queued.
+    while (performance.now() - started < 3100) { /* keep processing */ }
+    return snapshot;
+  }), /operation_timeout/);
+});
+
 test("native failures stay unavailable rather than becoming empty successful snapshots", async () => {
   await assert.rejects(withNativeRead(undefined, (read) => read(async () => { throw new Error("native_unavailable"); })), /native_unavailable/);
 });

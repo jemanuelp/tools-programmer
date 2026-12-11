@@ -1,5 +1,6 @@
 export interface ReadOperation {
   fetch: typeof globalThis.fetch;
+  run<T>(read: () => T | PromiseLike<T>): Promise<T>;
   dispose(): void;
 }
 

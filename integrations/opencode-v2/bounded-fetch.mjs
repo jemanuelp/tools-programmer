@@ -8,44 +8,74 @@ const DEADLINE_MS = 3000;
 // leaves the caller's authenticated request and location headers untouched.
 export function createReadOperation(fetchImpl, { signal } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error("operation_timeout")), DEADLINE_MS);
+  const deadline = performance.now() + DEADLINE_MS;
+  const timeout = () => controller.abort(new Error("operation_timeout"));
+  const timer = setTimeout(timeout, DEADLINE_MS);
   let requests = 0;
   let aggregate = 0;
   const operationSignal = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+  const expire = () => {
+    if (!operationSignal.aborted && performance.now() >= deadline) timeout();
+  };
+  const assertActive = (activeSignal) => {
+    expire();
+    activeSignal.throwIfAborted();
+  };
   const fail = (code) => {
     const error = new Error(code);
     controller.abort(error);
     throw error;
   };
 
-  // Racing bounds even a stalled injected fetch/reader that ignores the signal.
-  // Remove listeners after every wait, including normal completion.
-  const wait = (promise, activeSignal) => new Promise((resolve, reject) => {
-    const abort = () => reject(activeSignal.reason);
-    activeSignal.addEventListener("abort", abort, { once: true });
-    Promise.resolve(promise).then(resolve, reject).finally(() => {
-      activeSignal.removeEventListener("abort", abort);
+  // Race every asynchronous phase, even if the work ignores cancellation.
+  const wait = async (promise, activeSignal) => {
+    let abort;
+    const cancelled = new Promise((_, reject) => {
+      abort = () => reject(activeSignal.reason);
+      activeSignal.addEventListener("abort", abort, { once: true });
+      if (activeSignal.aborted) abort();
     });
-    if (activeSignal.aborted) abort();
-  });
+    try {
+      const result = await Promise.race([promise, cancelled]);
+      assertActive(activeSignal);
+      return result;
+    } finally {
+      activeSignal.removeEventListener("abort", abort);
+    }
+  };
   const cancel = (body) => {
     // Do not await untrusted cancel implementations during timeout/cleanup.
     try { void body?.cancel().catch(() => {}); } catch { /* already closed */ }
   };
 
   return {
+    run(read) {
+      return wait(Promise.resolve().then(() => {
+        assertActive(operationSignal);
+        return read();
+      }), operationSignal);
+    },
     async fetch(input, init = {}) {
-      const signals = [operationSignal, init.signal];
+      const options = { ...init };
+      const signals = [operationSignal, options.signal];
       if (input instanceof Request) signals.push(input.signal);
       const activeSignal = AbortSignal.any(signals.filter(Boolean));
-      activeSignal.throwIfAborted();
+      assertActive(activeSignal);
+      const requestedMethod = options.method === undefined
+        ? (input instanceof Request ? input.method : "GET")
+        : options.method;
+      const method = typeof requestedMethod === "string" ? requestedMethod.toUpperCase() : "";
+      if (method !== "GET" && method !== "HEAD") {
+        fail("write_method_rejected");
+      }
       if (++requests > REQUESTS) fail("request_limit");
       const pending = Promise.resolve().then(() => {
-        activeSignal.throwIfAborted();
-        return fetchImpl(input, { ...init, signal: activeSignal, redirect: "error" });
+        assertActive(activeSignal);
+        return fetchImpl(input, { ...options, method, signal: activeSignal, redirect: "error" });
       });
       // A fetch resolving after timeout must not leave a live response body.
       void pending.then((response) => {
+        expire();
         if (activeSignal.aborted) cancel(response.body);
       }, () => {});
       const response = await wait(pending, activeSignal);
@@ -64,7 +94,6 @@ export function createReadOperation(fetchImpl, { signal } = {}) {
       try {
         while (true) {
           const { value, done } = await wait(reader.read(), activeSignal);
-          activeSignal.throwIfAborted();
           if (done) break;
           bytes += value.byteLength;
           aggregate += value.byteLength;
@@ -81,6 +110,7 @@ export function createReadOperation(fetchImpl, { signal } = {}) {
       const body = new Uint8Array(bytes);
       let offset = 0;
       for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
+      assertActive(activeSignal);
       return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
     },
     dispose() {

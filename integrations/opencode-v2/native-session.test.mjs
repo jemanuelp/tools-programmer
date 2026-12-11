@@ -33,6 +33,20 @@ test("wrong identities or missing/relative locations fail rather than using plug
   }
 });
 
+test("hidden session identity fields are refused without invoking getters", async () => {
+  let calls = 0;
+  const value = { ...info };
+  Object.defineProperty(value, "projectID", {
+    enumerable: false,
+    get() { return ++calls === 1 ? "native-project" : ""; },
+  });
+  const hiddenDirectory = Object.defineProperty({}, "directory", { value: "/actual/session/location" });
+  for (const response of [value, { ...info, location: hiddenDirectory }]) {
+    await assert.rejects(readNativeSession({ async get() { return response; } }, "native-session"), /session_unavailable/);
+  }
+  assert.equal(calls, 0);
+});
+
 test("unavailable native sessions are errors, never fabricated empty tracking", async () => {
   await assert.rejects(readNativeSession({ async get() { throw new Error("not_found"); } }, "native-session"), /not_found/);
   let calls = 0;
