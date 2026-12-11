@@ -15,12 +15,13 @@ import (
 )
 
 type Result struct {
-	Origin    string `json:"-"` // Private evidence for detecting changes between validations.
-	Project   string `json:"project"`
-	Checkout  string `json:"checkout"`
-	Author    string `json:"author"`
-	Committer string `json:"committer"`
-	Matches   bool   `json:"matches"`
+	CommonGitDir string `json:"-"`
+	Origin       string `json:"-"` // Private evidence for detecting changes between validations.
+	Project      string `json:"project"`
+	Checkout     string `json:"checkout"`
+	Author       string `json:"author"`
+	Committer    string `json:"committer"`
+	Matches      bool   `json:"matches"`
 }
 
 type boundedOutput struct{ buffer bytes.Buffer }
@@ -68,17 +69,26 @@ func CheckAt(ctx context.Context, p core.Project, dir string) (Result, error) {
 	return checkAt(ctx, p, dir)
 }
 
+// CheckForRebind validates an explicit target without using the old checkout scope.
+func CheckForRebind(ctx context.Context, p core.Project, dir string) (Result, error) {
+	if !filepath.IsAbs(dir) {
+		return Result{Project: p.Name}, core.Fail("invalid_input", "checkout path must be absolute")
+	}
+	p.Path, p.CommonGitDir = "", ""
+	return checkAtWithCheckouts(ctx, p, dir, nil, false, true)
+}
+
 func checkAt(ctx context.Context, p core.Project, dir string) (Result, error) {
-	return checkAtWithCheckouts(ctx, p, dir, nil, false)
+	return checkAtWithCheckouts(ctx, p, dir, nil, false, false)
 }
 
 // CheckAuthorized preserves ordinary check ordering and output while permitting
 // explicitly approved extra roots. It never executes Git at a stored path.
 func CheckAuthorized(ctx context.Context, p core.Project, roots []string) (Result, error) {
-	return checkAtWithCheckouts(ctx, p, "", roots, true)
+	return checkAtWithCheckouts(ctx, p, "", roots, true, false)
 }
 
-func checkAtWithCheckouts(ctx context.Context, p core.Project, dir string, roots []string, enforceRevision bool) (Result, error) {
+func checkAtWithCheckouts(ctx context.Context, p core.Project, dir string, roots []string, enforceRevision, captureCommonDir bool) (Result, error) {
 	r := Result{Project: p.Name}
 	if err := p.ValidateIdentity(); err != nil {
 		return r, err
@@ -97,7 +107,20 @@ func checkAtWithCheckouts(ctx context.Context, p core.Project, dir string, roots
 		return r, core.Fail("checkout_mismatch", "cannot resolve checkout root")
 	}
 	r.Checkout = root
-	if p.Path != "" || len(roots) > 0 || (enforceRevision && p.CheckoutRevision > 0) {
+	if captureCommonDir || p.CommonGitDir != "" {
+		common, err := runAt(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		if err != nil {
+			return r, err
+		}
+		common, err = filepath.EvalSymlinks(common)
+		if err != nil || !filepath.IsAbs(common) {
+			return r, core.Fail("checkout_mismatch", "cannot resolve Git common directory")
+		}
+		if p.CommonGitDir != "" && p.CommonGitDir != common {
+			return r, core.Fail("checkout_mismatch", "current checkout does not share the registered Git common directory")
+		}
+		r.CommonGitDir = common
+	} else if p.Path != "" || len(roots) > 0 || (enforceRevision && p.CheckoutRevision > 0) {
 		allowed := false
 		for _, path := range append([]string{p.Path}, roots...) {
 			stored, err := filepath.EvalSymlinks(path)
@@ -115,6 +138,15 @@ func checkAtWithCheckouts(ctx context.Context, p core.Project, dir string, roots
 	}
 	if !p.MatchesOrigin(raw) {
 		return r, core.Fail("checkout_mismatch", "checkout origin does not match registered repository")
+	}
+	if r.CommonGitDir != "" {
+		effective, err := runAt(ctx, dir, "config", "--get-all", "remote.origin.url")
+		if err != nil {
+			return r, err
+		}
+		if !p.MatchesOrigin(effective) {
+			return r, core.Fail("checkout_mismatch", "effective origin does not match registered repository")
+		}
 	}
 	r.Origin = raw
 	ident := regexp.MustCompile(`^(.+) <([^<>]+)> [0-9]+ [+-][0-9]{4}$`)

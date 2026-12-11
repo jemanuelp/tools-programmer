@@ -11,6 +11,10 @@ import (
 	"tools-programmer/internal/core"
 )
 
+const removeRepositoryBinding = `ALTER TABLE projects DROP COLUMN common_git_dir;
+ALTER TABLE checkout_rebindings DROP COLUMN common_git_dir_before;
+ALTER TABLE checkout_rebindings DROP COLUMN common_git_dir_after;`
+
 func openTest(t *testing.T) (*Store, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "state", "history.db")
@@ -144,7 +148,7 @@ func TestPersistenceIsolationAndStaleness(t *testing.T) {
 }
 func TestSQLitePragmasSchemaAndPrivateStorage(t *testing.T) {
 	s, path := openTest(t)
-	for query, want := range map[string]int{"PRAGMA foreign_keys": 1, "PRAGMA busy_timeout": 5000, "PRAGMA synchronous": 2, "PRAGMA user_version": 8} {
+	for query, want := range map[string]int{"PRAGMA foreign_keys": 1, "PRAGMA busy_timeout": 5000, "PRAGMA synchronous": 2, "PRAGMA user_version": 10} {
 		var got int
 		if err := s.DB.QueryRow(query).Scan(&got); err != nil || got != want {
 			t.Fatalf("%s: %d %v", query, got, err)

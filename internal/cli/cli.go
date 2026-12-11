@@ -37,10 +37,10 @@ mcp serve       [--enable-project-registration] [--enable-issue-estimates] [--en
 mcp install     opencode (register this executable; no database open or gh)
 project add     --name NAME --repo [HOST/]OWNER/REPO --github-login LOGIN --git-name NAME --git-email EMAIL [--path DIR] [--allow-no-checks]
 project bind    --project NAME --repo [HOST/]OWNER/REPO --github-login LOGIN --git-name NAME --git-email EMAIL
-project rebind-checkout --project NAME --path DIR (absolute target; preserves history)
+project rebind-checkout --project NAME --path DIR (absolute target; binds its local repository and linked worktrees)
 project authorize-checkout --project NAME --path DIR --authorized (add a checkout without replacing others)
 project checkouts --project NAME (read-only authorized checkout listing)
-project revoke-checkout --project NAME --path DIR --authorized (remove an additional checkout)
+project revoke-checkout --project NAME --path DIR --authorized (remove an additional or legacy activity checkout)
 project update-git-identity --project NAME --git-name NAME --git-email EMAIL --path DIR --authorized
 project origin  --project NAME --repo [HOST/]OWNER/REPO --origin-url URL (explicit association; never changes Git origin)
 project check   --project NAME (read-only effective Git author/committer in current checkout)
@@ -50,6 +50,9 @@ pr list         --project NAME
 review record   --project NAME --pr N --sha FULL_SHA --reviewer NAME --method METHOD
                 --outcome approved|changes_requested|incomplete [--summary TEXT] [--evidence TEXT]
 review list     --project NAME [--pr N]
+review report import --project NAME --pr N --base FULL_SHA --candidate FULL_SHA --issue OWNER/REPO#N
+                     Reads a versioned report from stdin.
+review report list   --project NAME --pr N --base FULL_SHA --candidate FULL_SHA
 approval plan   --project NAME --prs 1,2
 approval show   --id PLAN_ID
 approval apply  --id PLAN_ID
@@ -129,6 +132,14 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 		return emit(nil, core.Fail("invalid_input", "expected command and subcommand; use --help"))
 	}
 	command := remaining[0] + " " + remaining[1]
+	if command == "review report" {
+		if len(remaining) >= 3 && len(remaining) <= 4 && (remaining[len(remaining)-1] == "--help" || remaining[len(remaining)-1] == "-h") {
+			fmt.Fprint(out, help)
+			return 0
+		}
+		data, err := runReviewReport(ctx, *dbPath, remaining[2:], in)
+		return emit(data, err)
+	}
 	if remaining[0] == "integration" {
 		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
 			fmt.Fprint(out, help)
@@ -341,12 +352,10 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 		var p core.Project
 		p, err = db.Project(project)
 		if err == nil {
-			validated := p
-			validated.Path = ""
 			var check gitidentity.Result
-			check, err = gitidentity.CheckAt(ctx, validated, path)
+			check, err = gitidentity.CheckForRebind(ctx, p, path)
 			if err == nil {
-				data, err = db.RebindCheckout(ctx, p, check.Checkout)
+				data, err = db.RebindRepository(ctx, p, check.Checkout, check.CommonGitDir)
 			}
 		}
 	case "project list":
