@@ -62,6 +62,78 @@ test("advisory and observer failures warn without blocking ordinary host work", 
   await registration.dispose();
 });
 
+test("stalled advisories release every hook, warn once, and cannot publish late work", async () => {
+  const cases = [
+    ["session.context", "system", "system"],
+    ["session.compaction", "compact", "context"],
+    ["tool.execute.before", "before"],
+    ["tool.execute.before", "observe"],
+    ["tool.execute.after", "observe"],
+  ];
+  let watchdog;
+  const probes = await Promise.all(cases.map(async ([name, handler, field], index) => {
+    const f = fixture();
+    let release;
+    const stalled = new Promise((resolve) => { release = resolve; });
+    f.handlers[handler] = async (_, output) => {
+      await stalled;
+      if (field) output[field].push("late advisory");
+      if (index === cases.length - 1) throw new Error("private late error");
+    };
+    const registration = await registerNativeHooks(f.ctx, f.handlers);
+    const event = { sessionID: "native-session", id: "call", tool: "edit", status: "completed", system: [] };
+    return { f, handler, event, release, registration, pending: f.hooks.get(name)(event) };
+  }));
+  try {
+    await Promise.race([
+      Promise.all(probes.map(({ pending }) => pending)),
+      new Promise((_, reject) => { watchdog = setTimeout(() => reject(new Error("advisory hook did not return")), 2000); }),
+    ]);
+  } finally {
+    clearTimeout(watchdog);
+    for (const probe of probes) probe.release();
+    await Promise.all(probes.map(({ pending }) => pending));
+    await Promise.all(probes.map(({ registration }) => registration.dispose()));
+  }
+  for (const { f, handler, event } of probes) {
+    assert.deepEqual(event.system, []);
+    assert.equal(f.warnings.length, 1);
+    assert.doesNotMatch(f.warnings[0], /private/);
+    if (handler === "before") assert.ok(!f.calls.some((call) => Array.isArray(call) && call[0] === "observe"));
+  }
+});
+
+test("overlapping disposal callers await the same reverse-order cleanup", async () => {
+  const f = fixture(); const original = f.ctx.tool.hook;
+  let release; let started;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const ready = new Promise((resolve) => { started = resolve; });
+  f.ctx.tool.hook = async (name, callback) => {
+    const registration = await original(name, callback);
+    return { async dispose() {
+      if (name === "execute.after") { started(); await gate; }
+      await registration.dispose();
+    } };
+  };
+  const registration = await registerNativeHooks(f.ctx, f.handlers);
+  const first = registration.dispose();
+  await ready;
+  let complete = false;
+  const second = registration.dispose().then(() => { complete = true; });
+  await new Promise(setImmediate);
+  try {
+    assert.equal(complete, false);
+    assert.equal(f.hooks.size, 4);
+  } finally {
+    release();
+    await Promise.all([first, second]);
+  }
+  assert.equal(f.hooks.size, 0);
+  assert.deepEqual(f.calls, [
+    "dispose:tool.execute.after", "dispose:tool.execute.before", "dispose:session.compaction", "dispose:session.context",
+  ]);
+});
+
 test("cleanup is idempotent and callbacks cannot append after unload", async () => {
   const f = fixture(); let release; let started;
   const ready = new Promise((resolve) => { started = resolve; });
