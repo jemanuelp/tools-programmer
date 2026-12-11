@@ -14,7 +14,9 @@ tracking namespace, **not an independently observed OpenCode server identity**.
   installation versus creating an independent one is an explicit setup decision.
 - The plugin reads and validates the configured value. It does not generate a
   UUID, write native KV state, rotate the namespace on reload, or infer origin
-  from plugin-load location. Missing/invalid options leave tracking unavailable.
+  from plugin-load location. It validates the same snapshot of own enumerable
+  data fields that it returns; accessors and inherited fields are not options.
+  Missing/invalid options leave tracking unavailable.
 - Native session IDs and session-specific locations still come from the native
   API. The namespace grants no assignment, approval, permission or completion.
 

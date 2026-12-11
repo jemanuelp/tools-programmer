@@ -6,13 +6,22 @@ export interface NativeOptions {
   runtimeNamespace: string;
 }
 
+function ownOption(value: object, key: keyof NativeOptions): unknown {
+  const descriptor = Object.getOwnPropertyDescriptor(value, key);
+  if (descriptor?.enumerable && Object.hasOwn(descriptor, "value")) return descriptor.value;
+}
+
 // This namespace is a setup-owned tracking origin, not an observed service ID.
 // Runtime setup never creates, rotates or repairs it.
 export function readNativeOptions(value: unknown): NativeOptions | undefined {
   if (!value || typeof value !== "object") return;
-  const options = value as Record<string, unknown>;
-  if (typeof options.binary !== "string" || !isAbsolute(options.binary)
-    || typeof options.database !== "string" || !isAbsolute(options.database)
-    || typeof options.runtimeNamespace !== "string" || !/^[a-f0-9]{32}$/.test(options.runtimeNamespace)) return;
-  return { binary: options.binary, database: options.database, runtimeNamespace: options.runtimeNamespace };
+  try {
+    const binary = ownOption(value, "binary");
+    const database = ownOption(value, "database");
+    const runtimeNamespace = ownOption(value, "runtimeNamespace");
+    if (typeof binary !== "string" || !isAbsolute(binary)
+      || typeof database !== "string" || !isAbsolute(database)
+      || typeof runtimeNamespace !== "string" || !/^[a-f0-9]{32}$/.test(runtimeNamespace)) return;
+    return { binary, database, runtimeNamespace };
+  } catch { return undefined; }
 }
