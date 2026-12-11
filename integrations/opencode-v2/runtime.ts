@@ -49,7 +49,8 @@ export function createNativeRuntime(
     signal.throwIfAborted();
     try {
       const session = await readNativeSession(ctx.session, sessionID, signal);
-      const result = await lookup(options.binary, options.database, session.directory)(runtime, session.id);
+      const result = await withNativeRead(signal, (read) => read((lookupSignal) =>
+        lookup(options.binary, options.database, session.directory)(runtime, session.id, lookupSignal)));
       signal.throwIfAborted();
       const observed = await diagnostics(signal);
       signal.throwIfAborted();

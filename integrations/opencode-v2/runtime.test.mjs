@@ -97,6 +97,43 @@ test("cancellation during diagnostics cannot return a stale successful context",
   await runtime.dispose();
 });
 
+test("caller cancellation releases an in-flight CLI context lookup", async () => {
+  const f = fixture(); const ready = Promise.withResolvers(); const lookup = Promise.withResolvers();
+  f.deps.lookupFactory = () => (_runtime, _session, signal) => { ready.resolve(signal); return lookup.promise; };
+  const runtime = createNativeRuntime(f.ctx, options, f.deps);
+  const controller = new AbortController(); const reason = new Error("cancelled during context lookup");
+  let outcome;
+  const pending = runtime.tools.context("native-session", controller.signal).catch((error) => { outcome = error; });
+  const lookupSignal = await ready.promise;
+  try {
+    controller.abort(reason);
+    await new Promise(setImmediate);
+    assert.equal(outcome, reason);
+    assert.equal(lookupSignal.reason, reason);
+  } finally {
+    lookup.resolve({}); await pending; await runtime.dispose();
+  }
+});
+
+test("unload releases an assignment context lookup without recording", async () => {
+  const f = fixture(); const ready = Promise.withResolvers(); const lookup = Promise.withResolvers();
+  f.deps.lookupFactory = () => (_runtime, _session, signal) => { ready.resolve(signal); return lookup.promise; };
+  const runtime = createNativeRuntime(f.ctx, options, f.deps);
+  const pending = runtime.tools.assign("native-session", "demo", 61, new AbortController().signal).catch((error) => error);
+  const lookupSignal = await ready.promise;
+  let closed = false;
+  const closing = runtime.dispose().then(() => { closed = true; });
+  try {
+    await new Promise(setImmediate);
+    assert.equal(closed, true);
+    assert.match(lookupSignal.reason.message, /native_runtime_disposed/);
+    assert.deepEqual(f.records, []);
+  } finally {
+    lookup.resolve({}); await closing;
+  }
+  assert.match((await pending).message, /native_runtime_disposed/);
+});
+
 test("concurrent disposal callers wait for the same in-flight observer cleanup", async () => {
   const f = fixture(); let release; let started;
   const ready = new Promise((resolve) => { started = resolve; });

@@ -7,7 +7,8 @@ export const unavailableContext = () => ({ version: 1, project_resolution: "unav
 // Only the versioned allowlist crosses this subprocess boundary. Errors never
 // include stderr, binary paths, database contents or runtime client payloads.
 export function createContextLookup(binary, database, directory) {
-  return async (runtime, session) => {
+  return async (runtime, session, signal) => {
+    signal?.throwIfAborted();
     if (![binary, database, directory].every((p) => typeof p === "string" && isAbsolute(p)) || !validID(runtime) || !validID(session)) return unavailableContext();
     try {
       const text = await new Promise((resolve, reject) => {
@@ -16,14 +17,26 @@ export function createContextLookup(binary, database, directory) {
         });
         const chunks = []; let bytes = 0;
         const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
-        child.stdout.on("data", (chunk) => { bytes += chunk.length; if (bytes > 8192) child.kill("SIGKILL"); else chunks.push(chunk); });
-        child.on("error", () => { clearTimeout(timer); reject(new Error("unavailable")); });
-        child.on("close", (code) => {
+        const clean = () => {
           clearTimeout(timer);
+          signal?.removeEventListener("abort", abort);
+        };
+        const abort = () => {
+          clean();
+          try { child.kill("SIGKILL"); } catch { /* The read still rejects on cancellation. */ }
+          reject(signal.reason);
+        };
+        child.stdout.on("data", (chunk) => { bytes += chunk.length; if (bytes > 8192) child.kill("SIGKILL"); else chunks.push(chunk); });
+        child.on("error", () => { clean(); reject(new Error("unavailable")); });
+        child.on("close", (code) => {
+          clean();
           if (code === 0 && bytes <= 8192) resolve(Buffer.concat(chunks).toString("utf8"));
           else reject(new Error("unavailable"));
         });
+        signal?.addEventListener("abort", abort, { once: true });
+        if (signal?.aborted) abort();
       });
+      signal?.throwIfAborted();
       const data = JSON.parse(text).data;
       if (data?.version !== 1 || data.runtime !== runtime || data.session !== session ||
           !["matched", "ambiguous", "unavailable"].includes(data.project_resolution) ||
@@ -48,6 +61,9 @@ export function createContextLookup(binary, database, directory) {
         result.issue = { id: i.id, number: i.number, url: i.url, outcome: i.outcome };
       }
       return result;
-    } catch { return unavailableContext(); }
+    } catch {
+      signal?.throwIfAborted();
+      return unavailableContext();
+    }
   };
 }

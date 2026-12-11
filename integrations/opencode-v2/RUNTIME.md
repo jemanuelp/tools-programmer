@@ -9,10 +9,14 @@ The runtime origin is `opencode-v2/<runtimeNamespace>` using the explicit
 setup-owned namespace. Native session, project, parent and directory values are
 read from the actual session response, including after session moves. Plugin-load
 location is not a fallback. Context lookup uses that directory and the existing
-versioned read-only CLI protocol.
+versioned read-only CLI protocol. The runtime stops waiting on caller or unload
+cancellation, propagates the signal to the read-only subprocess, and retains
+the three-second lookup deadline.
 
-Assignments enter the shared observer only after native tool permission and
-identity validation. Cancellation is propagated through the asynchronous
+Registered writes require native tool permission and explicit human authorization
+for the exact assignment, in addition to identity validation. This runtime
+does not supply a trusted authorization verifier; registered writes remain
+disabled until one is wired. Cancellation is propagated through the asynchronous
 assignment scope and checked before each observation write. Existing transport
 timeouts still apply to an already-started local command; cancellation does not
 claim that a durable mutation was rolled back.
