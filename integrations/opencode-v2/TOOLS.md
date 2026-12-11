@@ -12,8 +12,12 @@ registration itself performs no tracking lookup or mutation.
 - Assignment and unassignment await native `permission.assert`, with the actual
   session/agent/tool-call provenance and an empty `save` list. They neither install
   standing permission grants nor treat permission as user intent.
-- Mutation occurs only after permission succeeds and cancellation is checked again.
-  Explicit user authorization remains required, as in the V1 tool contract.
+- Mutation also requires an explicit `true` from the injected
+  `authorizeAssignment` verifier for the exact session, action and target.
+  The verifier must check trusted evidence of human intent, not tool input or
+  a native permission grant. Without it, writes fail closed with
+  `assignment_authorization_required`; read-only tools remain available.
+  Cancellation is checked after both permission and authorization.
 - A mutation error is uncertain, not a rejection guarantee. Make one attempt,
   read persisted context afterward, and report a static warning without raw errors.
 - Project names are passed to the domain; native-ID syntax applies only to native

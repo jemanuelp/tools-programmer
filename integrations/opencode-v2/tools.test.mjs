@@ -12,6 +12,7 @@ function fixture(overrides = {}) {
   const handlers = {
     async context(session, signal) { calls.push(["context", session, signal]); return { assignment: "unknown" }; },
     async diagnostics(session, signal) { calls.push(["diagnostics", session, signal]); return { status: "unavailable" }; },
+    async authorizeAssignment() { return true; },
     async assign(session, project, issue, signal) { calls.push(["assign", session, project, issue, signal]); },
     ...overrides,
   };
@@ -52,6 +53,20 @@ test("assignment checks native permission before mutation and reads persisted co
   assert.deepEqual(f.calls[1].slice(1, 4), ["native-session", "demo", 61]);
   assert.deepEqual(JSON.parse(result.content), { context: { assignment: "unknown" } });
 });
+
+for (const [action, input] of [["assign", { project: "demo", issue: 61 }], ["unassign", {}]]) {
+  test(`${action} requires explicit authorization even when native permission is granted`, async () => {
+    for (const authorizeAssignment of [undefined, async () => false]) {
+      const f = fixture({ authorizeAssignment });
+      await registerNativeTools(f.ctx, f.handlers);
+      await assert.rejects(
+        f.tools.get(`tools_programmer_${action}`).execute(input, f.toolContext),
+        /assignment_authorization_required/,
+      );
+      assert.deepEqual(f.calls.map(([name]) => name), ["permission"]);
+    }
+  });
+}
 
 test("permission denial propagates unchanged with no mutation or misleading success", async () => {
   const f = fixture(); const denied = new Error("denied");
@@ -103,4 +118,26 @@ test("abort during a permission wait prevents the subsequent mutation", async ()
   await registerNativeTools(f.ctx, f.handlers);
   await assert.rejects(f.tools.get("tools_programmer_assign").execute({ project: "demo", issue: 61 }, f.toolContext), /cancelled/);
   assert.deepEqual(f.calls, []);
+});
+
+test("authorization receives the exact assignment and cannot revive a cancelled call", async () => {
+  let observed;
+  const f = fixture({
+    async authorizeAssignment(intent, signal) {
+      observed = intent;
+      assert.equal(signal, f.controller.signal);
+      f.controller.abort(new Error("cancelled"));
+      return true;
+    },
+  });
+  await registerNativeTools(f.ctx, f.handlers);
+  await assert.rejects(
+    f.tools.get("tools_programmer_assign").execute({ project: "demo", issue: 61 }, f.toolContext),
+    /cancelled/,
+  );
+  assert.deepEqual(observed, {
+    action: "tools_programmer_assign", sessionID: "native-session", agent: "native-agent",
+    messageID: "native-message", toolCallID: "native-call", project: "demo", issue: 61,
+  });
+  assert.deepEqual(f.calls.map(([name]) => name), ["permission"]);
 });

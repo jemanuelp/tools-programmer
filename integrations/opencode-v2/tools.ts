@@ -1,9 +1,21 @@
 import type { Plugin } from "@opencode/plugin";
 import type { ToolContext } from "@opencode/plugin/promise/tool";
 
+export interface AssignmentIntent {
+  readonly action: "tools_programmer_assign" | "tools_programmer_unassign";
+  readonly sessionID: string;
+  readonly agent: string;
+  readonly messageID: string;
+  readonly toolCallID: string;
+  readonly project: string;
+  readonly issue: number;
+}
+
 export interface NativeToolHandlers {
   context(sessionID: string, signal: AbortSignal): Promise<unknown>;
   diagnostics(sessionID: string, signal: AbortSignal): Promise<unknown>;
+  /** Verify explicit human authorization from a trusted source, not tool input or native permission. */
+  authorizeAssignment?(intent: AssignmentIntent, signal: AbortSignal): Promise<boolean>;
   assign(sessionID: string, project: string, issue: number, signal: AbortSignal): Promise<void>;
 }
 
@@ -21,24 +33,31 @@ export function registerNativeTools(ctx: Context, handlers: NativeToolHandlers) 
   };
   const assign = async (context: ToolContext, project: string, issue: number) => {
     check(context);
-    const action = project ? "tools_programmer_assign" : "tools_programmer_unassign";
+    const { sessionID, agent, messageID, id, signal } = context;
+    const intent: AssignmentIntent = Object.freeze({
+      action: project ? "tools_programmer_assign" : "tools_programmer_unassign",
+      sessionID, agent, messageID, toolCallID: id, project, issue,
+    });
     await ctx.permission.assert({
-      sessionID: context.sessionID,
-      agent: context.agent,
-      action,
+      sessionID,
+      agent,
+      action: intent.action,
       resources: [project ? `${project}#${issue}` : "current-session"],
       save: [],
-      source: { type: "tool", messageID: context.messageID, id: context.id },
+      source: { type: "tool", messageID, id },
     });
     // Native permission waits can outlive a tool's cancellation. A granted
     // result must never revive a cancelled mutation.
-    check(context);
+    signal.throwIfAborted();
+    const authorized = await handlers.authorizeAssignment?.(intent, signal);
+    signal.throwIfAborted();
+    if (authorized !== true) throw new Error("assignment_authorization_required");
     let warning: string | undefined;
-    try { await handlers.assign(context.sessionID, project, issue, context.signal); }
+    try { await handlers.assign(sessionID, project, issue, signal); }
     catch { warning = "Assignment attempt uncertain; persisted readback follows. Do not blindly retry."; }
     return {
       content: JSON.stringify({
-        context: await handlers.context(context.sessionID, context.signal),
+        context: await handlers.context(sessionID, signal),
         ...(warning ? { warning } : {}),
       }),
     };
