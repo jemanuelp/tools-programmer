@@ -78,6 +78,10 @@ func configDirectory() (string, error) {
 		}
 		return filepath.Clean(dir), nil
 	}
+	return userConfigDirectory()
+}
+
+func userConfigDirectory() (string, error) {
 	base := os.Getenv("XDG_CONFIG_HOME")
 	if base == "" {
 		home, err := os.UserHomeDir()
@@ -296,7 +300,7 @@ func replace(path string, original, content []byte) error {
 		}
 		mode = info.Mode().Perm()
 		current, err := root.ReadFile(name)
-		if err != nil || !bytes.Equal(current, original) {
+		if err != nil || original == nil || !bytes.Equal(current, original) {
 			return core.Fail("config_conflict", "configuration changed during installation; retry after other editors finish")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) || original != nil {
@@ -314,6 +318,21 @@ func replace(path string, original, content []byte) error {
 	closeErr := f.Close()
 	if errors.Join(writeErr, modeErr, syncErr, closeErr) != nil {
 		return core.Fail("config_io", "cannot write temporary configuration; original file was preserved")
+	}
+	// Recheck after staging so updates made during the write are not replaced.
+	info, statErr := root.Lstat(name)
+	if original == nil {
+		if !errors.Is(statErr, os.ErrNotExist) {
+			return core.Fail("config_conflict", "configuration appeared during installation")
+		}
+	} else {
+		if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm() != mode {
+			return core.Fail("config_conflict", "configuration changed during installation")
+		}
+		current, readErr := root.ReadFile(name)
+		if readErr != nil || !bytes.Equal(current, original) {
+			return core.Fail("config_conflict", "configuration changed during installation")
+		}
 	}
 	if err := root.Rename(tmp, name); err != nil {
 		return core.Fail("config_io", "cannot replace configuration; original file was preserved")

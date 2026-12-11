@@ -53,6 +53,7 @@ review list     --project NAME [--pr N]
 review report import --project NAME --pr N --base FULL_SHA --candidate FULL_SHA --issue OWNER/REPO#N
                      Reads a versioned report from stdin.
 review report list   --project NAME --pr N --base FULL_SHA --candidate FULL_SHA
+agents install v1fintech [--preview | --replace]
 approval plan   --project NAME --prs 1,2
 approval show   --id PLAN_ID
 approval apply  --id PLAN_ID
@@ -132,6 +133,20 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 		return emit(nil, core.Fail("invalid_input", "expected command and subcommand; use --help"))
 	}
 	command := remaining[0] + " " + remaining[1]
+	if command == "agents install" {
+		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
+			fmt.Fprint(out, help)
+			return 0
+		}
+		if len(remaining) < 3 || len(remaining) > 4 ||
+			(len(remaining) == 4 && remaining[3] != "--preview" && remaining[3] != "--replace") {
+			return emit(nil, core.Fail("invalid_input", "expected agents install PACK [--preview | --replace]"))
+		}
+		preview := len(remaining) == 4 && remaining[3] == "--preview"
+		replace := len(remaining) == 4 && remaining[3] == "--replace"
+		result, err := mcpinstall.InstallAgents(remaining[2], preview, replace)
+		return emit(result, err)
+	}
 	if command == "review report" {
 		if len(remaining) >= 3 && len(remaining) <= 4 && (remaining[len(remaining)-1] == "--help" || remaining[len(remaining)-1] == "-h") {
 			fmt.Fprint(out, help)
