@@ -13,5 +13,11 @@ test("pack has one tool-denied orchestrator and seven non-delegating reviewers",
     assert.match(profile.system, /review report list/)
     assert.deepEqual(profile.permissions[0], { action: "*", resource: "*", effect: "deny" })
     assert.ok(profile.permissions.every(rule => rule.action !== "subagent" || rule.effect === "deny"))
+    const read = profile.permissions.filter(rule => rule.action === "read")
+    assert.deepEqual(read.slice(-3), [
+      { action: "read", resource: "*.env", effect: "ask" },
+      { action: "read", resource: "*.env.*", effect: "ask" },
+      { action: "read", resource: "*.env.example", effect: "allow" },
+    ])
   }
 })
