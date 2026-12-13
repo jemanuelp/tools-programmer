@@ -74,3 +74,19 @@ test("ambiguous, cross-repository and unresolved acceptance criteria fail closed
     })
   }
 })
+
+test("closing issue must be outside fenced Markdown examples", async t => {
+  const f = fixture(t)
+  const example = "  ~~~~markdown\r\nFixes #84\r\n~~~\r\nCloses #85\r\n  ~~~~\r\n"
+  f.pull.body = example
+  await assert.rejects(f.resolve(86), /one same-repository closing issue/)
+  assert.deepEqual(f.calls, ["/repos/example/fixture/pulls/86"])
+
+  f.pull.body = `${example}\`\`\`text\r\nCloses #86\r\n\`\`\`\r\nCloses #83`
+  const review = await f.resolve(86)
+  assert.equal(review.context.issue, "example/fixture#83")
+  assert.equal(f.calls.at(-1), "/repos/example/fixture/issues/83")
+
+  f.pull.body = "~~~text\nCloses #83"
+  await assert.rejects(f.resolve(86), /one same-repository closing issue/)
+})
