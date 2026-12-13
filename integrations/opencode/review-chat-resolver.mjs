@@ -22,8 +22,27 @@ function readOrigin(checkout) {
     .exec(origin)?.[1].replace(/\.git$/, "").toLowerCase()
 }
 
+function issueLinkText(body) {
+  if (typeof body !== "string") return ""
+  const prose = []
+  let fence
+  for (const line of body.replace(/<!--[\s\S]*?-->/g, " ").split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length &&
+          /^[ \t]*$/.test(marker[2])) fence = undefined
+    } else if (marker && (marker[1][0] === "~" || !marker[2].includes("`"))) {
+      fence = marker[1]
+      prose.push("")
+    } else {
+      prose.push(line)
+    }
+  }
+  return prose.join("\n").replace(/```[^\n]*?```/g, " ")
+}
+
 function closingIssue(body, repository) {
-  const matches = [...(typeof body === "string" ? body : "").replace(/```[\s\S]*?```|<!--[\s\S]*?-->/g, "")
+  const matches = [...issueLinkText(body)
     .matchAll(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+((?:https:\/\/github\.com\/)?[A-Za-z0-9_.\/-]*#|https:\/\/github\.com\/[A-Za-z0-9_.\/-]+\/issues\/)([1-9]\d*)\b/gi)]
   const numbers = new Set()
   for (const [, prefix, number] of matches) {
