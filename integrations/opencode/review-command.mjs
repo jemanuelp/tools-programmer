@@ -44,9 +44,9 @@ export function parseReviewContext(raw) {
   return { project, pr, issue, criteria_revision, criteria }
 }
 
-export function gitReviewInput(repo, baseRef, candidateRef) {
+export function gitReviewInput(repo, baseRef, candidateRef, { env } = {}) {
   const git = (...args) => execFileSync("git", ["--no-optional-locks", "-C", repo, ...args], {
-    encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env,
   })
   const resolve = ref => git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`).trim()
   return {
