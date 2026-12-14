@@ -1,10 +1,11 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { createBoundReviewerTools } from "./review-chat-host.mjs"
+import { createBoundReviewerTools, installPrivateReviewHost } from "./review-chat-host.mjs"
+import { createReviewChatPlugin } from "./review-chat-plugin/index.mjs"
 
 const inspect = "tools_programmer_review_diff"
 const report = "tools_programmer_review_report"
@@ -49,6 +50,22 @@ test("an uncertain storage outcome still consumes the submission", async () => {
   await assert.rejects(tool.execute(args, runtime), /lost storage acknowledgement/)
   await assert.rejects(tool.execute(args, runtime), /already submitted/)
   assert.equal(saves, 1)
+})
+
+test("the protected OpenCode location is never the candidate or an ancestor or alias of it", t => {
+  const root = mkdtempSync(join(tmpdir(), "tp-review-location-"))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const checkout = join(root, "candidate"), runtime = join(root, "runtime")
+  const nested = join(checkout, "nested"), alias = join(root, "alias")
+  mkdirSync(nested, { recursive: true })
+  mkdirSync(runtime)
+  symlinkSync(checkout, alias, "dir")
+  const config = { checkout, executable: join(root, "cli"), database: join(root, "history.db"),
+    port: 12345, project: "fixture", repository: "example/fixture", password: "fixture-password-not-for-use" }
+  for (const location of [undefined, checkout, nested, alias, root]) {
+    assert.throws(() => createReviewChatPlugin({ ...config, location }), /separate trusted location/)
+  }
+  assert.equal(typeof createReviewChatPlugin({ ...config, location: runtime }), "function")
 })
 
 test("only the bound child can submit evidence, without choosing its identity or diff", async () => {
@@ -170,4 +187,43 @@ test("review coverage requires the receipt from every bounded page of the exact 
   assert.equal(rows.length, 1)
   await report.execute({ criteria: [{ ...criteria[0], status: "unverified" }] }, other)
   assert.equal(rows[1].report.criteria[0].status, "unverified")
+})
+
+test("host keeps review instructions scoped and refuses a configured MCP or a browser grant", async () => {
+  const registry = new Map()
+  const profiles = new Map()
+  let permissionHook, promptHook
+  const ctx = {
+    mcp: { async list() { return [{ id: "anything" }] } },
+    permission: { async hook(name, cb) { assert.equal(name, "evaluate"); permissionHook = cb } },
+    session: { async hook(name, cb) { assert.equal(name, "prompt"); promptHook = cb } },
+    agent: { async transform(callback) {
+      callback({ list: () => [], update(id, apply) { const profile = {}; apply(profile); profiles.set(id, profile) },
+        default: () => {} })
+    } },
+    tool: {
+      async list() { return [...registry.values()] },
+      async reload() {},
+      async transform(callback) {
+        callback({ list: () => [...registry.values()], remove: id => registry.delete(id),
+          add: tool => registry.set(tool.name, { ...tool, id: tool.name }) })
+      },
+    },
+  }
+  await installPrivateReviewHost(ctx, { request: () => assert.fail("Host request must not run") })
+  const issueFit = profiles.get("v1fintech/issue-fit").system
+  assert.match(issueFit, /make tools_programmer_review_report your next action/)
+  assert.match(issueFit, /at most one short evidence reference/)
+  assert.match(issueFit, /unverified/)
+  assert.match(issueFit, /all page receipts/)
+  assert.doesNotMatch(profiles.get("review/risk").system, /make tools_programmer_review_report your next action/)
+  const browser = { action: "browser_click", effect: "allow" }
+  permissionHook(browser)
+  assert.equal(browser.effect, "deny")
+  const shell = { action: "shell", effect: "allow" }
+  permissionHook(shell)
+  assert.equal(shell.effect, "deny")
+  promptHook({ sessionID: "ses_parent", messageID: "msg_fixture" })
+  await assert.rejects(registry.get("tools_programmer_chat_review").execute({ pr: 86 }, { sessionID: "ses_parent" }),
+    /empty MCP inventory/)
 })
