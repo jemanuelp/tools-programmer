@@ -76,6 +76,41 @@ test("checks the exact pair again before each subsequent launch", async () => {
   assert.deepEqual(await run(), { status: "stale", launched: [{ id: fit, session: "child-1" }] })
 })
 
+test("a failed prompt preserves earlier launches and identifies undispatched reviewers", async () => {
+  const third = "review/resilience"
+  const parentID = "ses_parent"
+  const sessions = new Map([[fit, "ses_fit"], [risk, "ses_risk"]])
+  const calls = []
+  const run = createOpenCodeReviewDispatcher({
+    parentID,
+    preserveIncompleteDispatch: true,
+    readPair: () => pair,
+    readPaths: () => ["README.md"],
+    confirmReviewers: () => [fit, risk, third],
+    post: async (path, body) => {
+      calls.push([path, body.agent])
+      if (path === "/api/session") {
+        return { data: { id: sessions.get(body.agent), parentID, agent: body.agent } }
+      }
+      if (path === "/api/session/ses_risk/prompt") throw new Error("Prompt transport failed")
+      return { data: {} }
+    },
+  })
+
+  assert.deepEqual(await run(), {
+    status: "dispatch_incomplete",
+    launched: [{ id: fit, session: "ses_fit" }],
+    dispatchFailure: { reviewer: risk, stage: "submit_prompt", session: "ses_risk" },
+    undispatched: [third],
+  })
+  assert.deepEqual(calls, [
+    ["/api/session", fit],
+    ["/api/session/ses_fit/prompt", undefined],
+    ["/api/session", risk],
+    ["/api/session/ses_risk/prompt", undefined],
+  ])
+})
+
 test("unexpected child identity stops before prompting or launching another reviewer", async () => {
   const calls = []
   const run = createOpenCodeReviewDispatcher({
