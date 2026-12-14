@@ -1,10 +1,17 @@
 import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
+import { registerChatReviewTool } from "./review-chat.mjs"
+import { reviewProfiles } from "./review-profiles.mjs"
 
+const review = "tools_programmer_chat_review"
 const inspect = "tools_programmer_review_diff"
 const report = "tools_programmer_review_report"
+const parent = "v1fintech/review"
+const issueFit = "v1fintech/issue-fit"
 const sha = /^[a-f0-9]{40}$/
 const maxPages = 128
+const deny = { action: "*", resource: "*", effect: "deny" }
+const allow = action => ({ action, resource: "*", effect: "allow" })
 const criterionStatuses = ["met", "unmet", "unverified", "not_applicable"]
 const checkOutcomes = ["passed", "failed", "skipped", "unavailable"]
 const nonblank = value => typeof value === "string" && value.trim() !== ""
@@ -148,4 +155,66 @@ export function createBoundReviewerTools({ checkout, storeFor }) {
       },
     }],
   }
+}
+
+// Dedicated host only. Do not load alongside user plugins or an existing MCP
+// configuration: those processes are outside the boundary of model tool rules.
+export async function installPrivateReviewHost(ctx, host) {
+  const allowed = new Set([review, inspect, report])
+  const turns = new Map()
+  async function checkBoundary() {
+    const mcp = await ctx.mcp.list()
+    const entries = mcp?.data ?? mcp
+    if (!Array.isArray(entries) || entries.length) throw new Error("The dedicated review host requires an empty MCP inventory")
+    // OpenChamber registers its browser catalog after it connects. Its tools
+    // are never granted by this host, including through permission overrides.
+    const unexpected = (await ctx.tool.list())
+      .filter(tool => !allowed.has(tool.id) && !/^browser_[a-z_]+$/.test(tool.id))
+    if (unexpected.length) {
+      throw new Error(`Unexpected tool on the dedicated review host (${unexpected.map(tool => tool.id).join(", ")})`)
+    }
+  }
+  const reviewer = createBoundReviewerTools(host)
+  await ctx.session.hook("prompt", ({ sessionID, messageID }) => {
+    if (typeof sessionID === "string" && typeof messageID === "string") turns.set(sessionID, messageID)
+  })
+  await ctx.permission.hook("evaluate", event => {
+    if (!allowed.has(event.action)) event.effect = "deny"
+  })
+  await ctx.agent.transform(editor => {
+    for (const agent of editor.list()) if (!Object.hasOwn(reviewProfiles, agent.id)) editor.remove(agent.id)
+    for (const [id, profile] of Object.entries(reviewProfiles)) {
+      editor.update(id, agent => {
+        agent.description = profile.description
+        agent.mode = profile.mode
+        agent.permissions = [deny, ...(id === parent ? [allow(review)] : [allow(inspect), allow(report)])]
+        agent.system = id === parent
+          ? "For a review request, call tools_programmer_chat_review with only the PR number. If it returns a summary, present it immediately in the user's language, preserving the evidence status, freshness and report IDs. Do not infer approval or wait for another tool."
+          : id === issueFit
+            ? [
+              `Read every numbered page with ${inspect}. After the final page, make ${report} your next action; do not write a narrative or reread pages first.`,
+              "Submit one compact entry per supplied criterion ID, with at most one short evidence reference and no checks you did not run.",
+              "If the exact diff does not readily substantiate a criterion, mark it unverified with empty evidence and checks instead of investigating further.",
+              "Include all page receipts in coverage for a verdict. If any page is unavailable, submit only unverified criteria. After submission, stop.",
+            ].join(" ")
+            : `Use ${inspect} to read every numbered page of the committed diff. Then call ${report} with concise evidence and the receipt from each page in coverage. If any page is unavailable, submit only unverified criteria. No shell or network tools are available. Do not claim to have run tests. ${profile.description}`
+      })
+    }
+    editor.default(parent)
+  })
+  await ctx.tool.transform(editor => {
+    for (const tool of editor.list()) if (!allowed.has(tool.id)) editor.remove(tool.id)
+    for (const tool of reviewer.tools) editor.add(tool)
+  })
+  const registration = await registerChatReviewTool(ctx, {
+    ...host, checkBoundary, turnFor: sessionID => turns.get(sessionID), releaseReviewers: reviewer.releaseReviewers,
+    async onReviewer(entry) {
+      await ctx.session.update({ sessionID: entry.childID, permissions: [deny, allow(inspect), allow(report)] })
+      reviewer.onReviewer(entry)
+    },
+    reviewerInstructions: `Read every numbered page with ${inspect}. Submit criteria and page receipts using ${report}.`,
+  })
+  // Synchronize catalogs after all transforms are installed.
+  await ctx.tool.reload()
+  return registration
 }
