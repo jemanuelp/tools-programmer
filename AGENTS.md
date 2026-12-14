@@ -15,7 +15,14 @@ CGO_ENABLED=0 go build -trimpath -o bin/tools-programmer ./cmd/tools-programmer
 TOOLS_PROGRAMMER_TEST_BINARY="$PWD/bin/tools-programmer" go test ./internal/cli -run TestBinarySmokeWithFakeGitHub -count=1
 ```
 
-Tests must use temporary SQLite and fake GitHub/gh; never real credentials or remote writes. Do not create commits, remotes or globally install the skill unless explicitly requested. Keep generated database/build artifacts untracked. All GitHub writes belong exclusively to the exact-SHA approval adapter, preceded by durable atomic claim and followed by verified readback. Do not hold SQLite transactions over network I/O.
+Tests must use temporary SQLite and fake GitHub/gh; never real credentials or remote writes. Do not create commits, remotes or globally install the skill unless explicitly requested. Keep generated database/build artifacts untracked. Do not hold SQLite transactions over network I/O.
+
+## GitHub delivery and approvals
+
+- **CLI approvals:** All GitHub writes performed by the `tools-programmer` CLI belong exclusively to the exact-SHA approval adapter. Require a durable atomic claim before the write and verified readback afterward.
+- **Branch publication:** Outside the CLI, an assistant may use `git push` to create or fast-forward one explicitly named feature or documentation branch. Require authorization for the repository, the exact destination branch, and the account or credential to use. Verify the destination, the intended commit, and the current remote ref (or its absence) before pushing; verify the resulting remote SHA afterward. Do not force-push, delete branches, or push directly to `main` or another default or protected branch. Stop on unexpected remote state or an uncertain push result.
+- **PR delivery:** Outside the CLI, an assistant may use `gh` to open a PR as a draft or change an existing PR's base only with explicit authorization for the repository, the operation, the PR or branch pair, and the signed-in account. Before writing, verify the account, repository, exact head and intended base, and the proposed comparison. For a base change, verify that the proposed comparison preserves the intended review diff. Afterward, verify the PR's draft status or new base, as applicable, and confirm the head and diff match the expected comparison. Stop if the comparison differs or the write outcome is uncertain.
+- **Human-only merge:** This delivery authorization does not authorize approving reviews, marking drafts ready for review, enabling auto-merge, or merging PRs. Do not use `gh` to bypass the approval adapter or the project's merge rules.
 
 ## Project skill registry
 
