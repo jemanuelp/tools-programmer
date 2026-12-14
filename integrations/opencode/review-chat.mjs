@@ -126,6 +126,7 @@ export function createChatReview({ request, parentID, model, resolve, storeFor, 
           typeof checkCheckout !== "function") throw new Error("Review prerequisites unavailable")
       const context = { ...resolved, runID: randomUUID() }
       let shown
+      let confirmed = []
       const result = await createOpenCodeReviewDispatcher({
         post: request, parentID, model, context, readPair, readPaths, onReviewer, reviewerInstructions,
         preserveIncompleteDispatch: true,
@@ -162,7 +163,8 @@ export function createChatReview({ request, parentID, model, resolve, storeFor, 
                   new Set(selected).size !== selected.length || !selected.every(id => allowed.has(id))) {
                 throw new Error("Invalid reviewer selection")
               }
-              return selected
+              confirmed = [...selected]
+              return confirmed
             }
             if (current.state?.status !== "pending") throw new Error("Unexpected confirmation state")
             await sleep(Math.min(intervalMs, Math.max(0, deadline - Date.now())))
@@ -171,19 +173,23 @@ export function createChatReview({ request, parentID, model, resolve, storeFor, 
         },
       })()
       const { dispatchFailure } = result
-      const dispatch = dispatchReceipt(result)
       // A bound prompt whose acknowledgement was lost may still be executing.
       const awaiting = [...result.launched]
       if (dispatchFailure?.stage === "submit_prompt" && dispatchFailure.session) {
         awaiting.push({ id: dispatchFailure.reviewer, session: dispatchFailure.session })
       }
+      const awaitingIDs = new Set(awaiting.map(({ id }) => id))
+      const notDispatched = confirmed.filter(id => !awaitingIDs.has(id))
+      const stoppedBeforeLaunch = result.status === "stale" || result.status === "checkout_mismatch"
+      const dispatch = stoppedBeforeLaunch && notDispatched.length
+        ? `Dispatch stopped (${result.status}). Remaining reviewers not dispatched: ${notDispatched.join(", ")}.`
+        : dispatchReceipt(result)
       if (!awaiting.length || !storeFor) return dispatch ? { ...result, summary: dispatch } : result
-      const interrupted = dispatchFailure ? [dispatchFailure.reviewer, ...result.undispatched] : []
       try {
         const report = await finishReview({
           context, pair: shown.pair, launched: awaiting, readPair,
-          required: [...shown.recommended.map(({ id }) => id), ...interrupted],
-          selected: [...awaiting.map(({ id }) => id), ...interrupted],
+          required: [...shown.recommended.map(({ id }) => id), ...confirmed],
+          selected: confirmed,
           store: storeFor(context, shown.pair),
           timeoutMs: reportWaitMs, includeProgress: true, checkFreshnessWhileWaiting: false,
         })

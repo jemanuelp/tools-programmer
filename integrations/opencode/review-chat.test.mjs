@@ -168,6 +168,41 @@ test("an uncertain later prompt preserves reports and does not reopen the select
   assert.equal(releases, 1)
 })
 
+test("checkout mismatch after a launch retains evidence without claiming completion", async () => {
+  const f = setup({ status: "answered", answer: { reviewers: ids } })
+  let checkoutChecks = 0
+  const run = createChatReview({
+    parentID, request: f.request, reportWaitMs: 0,
+    resolve: async pr => ({
+      context: { project: "fixture", issue: "owner/repo#1", pr, criteria_revision: "v1", criteria: [{ id: "C1" }] },
+      readPair: () => pair, readPaths: () => ["README.md"],
+      checkCheckout: () => ++checkoutChecks === 1,
+    }),
+    storeFor(context) {
+      const rows = [{ id: 1, report: {
+        version: 1, project: context.project, pr: context.pr, issue: context.issue, criteria_revision: "v1",
+        effective_base_sha: pair.base, candidate_sha: pair.candidate,
+        criteria: [{ id: "C1", status: "met", evidence: [
+          `tp-review://runs/${context.runID}/agents/${ids[0]}`, "fixture:checked",
+        ], checks: [] }],
+      } }]
+      return { list: () => rows,
+        save: report => { const row = { id: 2, report }; rows.push(row); return row } }
+    },
+  })
+
+  const result = await run(97)
+  assert.equal(result.status, "checkout_mismatch")
+  assert.deepEqual(f.started, [ids[0]])
+  assert.deepEqual(result.report.sourceReportIDs, [1])
+  assert.equal(result.report.complete, false)
+  assert.deepEqual(result.report.missing, [ids[1]])
+  assert.deepEqual(result.report.progress.notSelected, [])
+  assert.match(result.summary, /checkout_mismatch/)
+  assert.match(result.summary, /not dispatched: review\/risk/)
+  assert.match(result.summary, /PR review: incomplete/)
+})
+
 test("host refuses profiles exposing shell, native delegation, or a generic transport", async () => {
   for (const action of ["shell", "subagent", "mcp_*", "*"]) {
     const f = setup({ status: "answered", answer: { reviewers: ids } })
