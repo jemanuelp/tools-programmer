@@ -7,7 +7,7 @@ const reportRef = id => `tp-review://reports/${id}`
 const hasEvidence = criterion => criterion.evidence?.some(ref =>
   typeof ref === "string" && ref.trim() && !/^tp-review:\/\/(?:runs|reports)\//.test(ref))
 
-export function localReportStore(context, pair, { db, executable = "tools-programmer" } = {}) {
+export function localReportStore(context, pair, { db, executable = "tools-programmer", env } = {}) {
   const args = [
     "--project", context.project, "--pr", String(context.pr),
     "--base", pair.base, "--candidate", pair.candidate,
@@ -16,7 +16,7 @@ export function localReportStore(context, pair, { db, executable = "tools-progra
     const argv = [...(db ? ["--db", db] : []), "review", "report", action, ...args]
     if (payload) argv.push("--issue", context.issue)
     return new Promise((resolve, reject) => {
-      const child = execFile(executable, argv, { timeout: 5000, maxBuffer: 4 << 20 }, (error, stdout) => {
+      const child = execFile(executable, argv, { timeout: 5000, maxBuffer: 4 << 20, env }, (error, stdout) => {
         if (error) return reject(new Error(`tools-programmer review report ${action} failed`, { cause: error }))
         try { resolve(JSON.parse(stdout).data) } catch (err) { reject(err) }
       })
@@ -78,8 +78,8 @@ function consolidateCriteria(context, reports, blockMet) {
 }
 
 export async function finishReview({
-  context, pair, launched, required, readPair, store,
-  timeoutMs = 120_000, intervalMs = 1000,
+  context, pair, launched, required, readPair, store, selected,
+  timeoutMs = 120_000, intervalMs = 1000, includeProgress = false, checkFreshnessWhileWaiting = true,
 }) {
   if (!context.runID || !launched.length || !Number.isFinite(timeoutMs) || timeoutMs < 0 ||
       !Number.isFinite(intervalMs) || intervalMs <= 0) throw new Error("Invalid review wait")
@@ -92,10 +92,10 @@ export async function finishReview({
       return live.base === pair.base && live.candidate === pair.candidate ? "current" : "stale"
     } catch { return "unknown" }
   }
-  let matches, state
+  let matches, state = "current"
   for (;;) {
     matches = listForRun(await store.list(), context, pair, reviewers)
-    state = await freshness()
+    if (checkFreshnessWhileWaiting) state = await freshness()
     const remaining = deadline - Date.now()
     if (state !== "current" || reviewers.every(id => matches.has(id)) || remaining <= 0) break
     await sleep(Math.min(intervalMs, remaining))
@@ -117,8 +117,17 @@ export async function finishReview({
     throw new Error("Could not verify consolidated report readback")
   }
   const latest = await freshness()
+  const progress = includeProgress ? {
+    stoppedBecause: state === "current"
+      ? (reviewers.every(id => matches.has(id)) ? "reports_received" : "deadline") : state,
+    received: reviewers.flatMap(reviewer => matches.get(reviewer)?.length === 1
+      ? [{ reviewer, reportID: matches.get(reviewer)[0].id }] : []),
+    awaiting: reviewers.filter(id => !matches.has(id)),
+    notSelected: expected.filter(id => !(selected ?? reviewers).includes(id)),
+  } : undefined
   return {
     runID: context.runID, pair, complete, freshness: state === "current" ? latest : state, missing, ambiguous,
     sourceReportIDs: reports.map(({ id }) => id), consolidatedReportID: stored.id,
+    ...(progress ? { progress } : {}),
   }
 }

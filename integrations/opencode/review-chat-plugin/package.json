@@ -1,0 +1,6 @@
+{
+  "name": "tools-programmer-review-chat",
+  "private": true,
+  "type": "module",
+  "main": "./index.mjs"
+}
