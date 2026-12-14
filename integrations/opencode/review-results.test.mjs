@@ -86,6 +86,55 @@ test("waits for a reviewer report and keeps its original pair if the diff then m
   assert.equal(rows.at(-1).report.effective_base_sha, pair.base)
 })
 
+test("chat receipt distinguishes saved reports, deadline misses and required reviewers not selected", async () => {
+  const unselected = "review/readability"
+  const rows = [{ id: 1, report: individual("deadline", fit) }]
+  const summary = await finishReview({
+    context: { ...context, runID: "deadline" }, pair, launched: [{ id: fit }, { id: risk }],
+    required: [fit, risk, unselected], store: memoryStore(rows), readPair: () => pair,
+    timeoutMs: 0, includeProgress: true,
+  })
+  assert.equal(summary.complete, false)
+  assert.equal(summary.freshness, "current")
+  assert.deepEqual(summary.progress, {
+    stoppedBecause: "deadline", received: [{ reviewer: fit, reportID: 1 }],
+    awaiting: [risk], notSelected: [unselected],
+  })
+  assert.equal(rows.at(-1).report.criteria[0].status, "unverified")
+})
+
+test("chat keeps collecting stored evidence even when the final revision lookup is rate-limited", async () => {
+  const rows = []
+  const events = []
+  let reads = 0
+  const summary = await finishReview({
+    context: { ...context, runID: "limit" }, pair, launched: [{ id: fit }], required: [fit],
+    checkFreshnessWhileWaiting: false, timeoutMs: 1000, intervalMs: 1, includeProgress: true,
+    store: {
+      list() {
+        events.push("sqlite-read")
+        if (++reads === 2) rows.push({ id: 1, report: individual("limit", fit) })
+        return [...rows]
+      },
+      save(report) {
+        events.push("sqlite-save")
+        const stored = { id: 2, report }
+        rows.push(stored)
+        return stored
+      },
+    },
+    readPair() {
+      events.push("github-403")
+      throw new Error("GitHub read-only metadata unavailable (HTTP 403)")
+    },
+  })
+  assert.deepEqual(events, ["sqlite-read", "sqlite-read", "sqlite-save", "sqlite-read", "github-403"])
+  assert.equal(summary.complete, true)
+  assert.equal(summary.freshness, "unknown")
+  assert.equal(summary.progress.stoppedBecause, "reports_received")
+  assert.deepEqual(summary.sourceReportIDs, [1])
+})
+
 test("duplicate reviewer submissions and opposing findings cannot produce met", async () => {
   for (const [history, ambiguous] of [
     [[individual("same", fit), individual("same", fit), individual("same", risk)], [fit]],
