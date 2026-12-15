@@ -2,6 +2,7 @@ import { request } from "node:http"
 import { isAbsolute } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { registerSharedReviewTools } from "../review-chat-shared.mjs"
+import { callReviewMCP } from "../review-chat-mcp.mjs"
 
 function validatePath(path) {
   if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0")) throw Error("Expected an absolute local path")
@@ -58,6 +59,14 @@ export default {
   setup(ctx) {
     const socketPath = ctx.options?.socketPath
     validatePath(socketPath)
+    const executable = ctx.options?.executable
+    if (executable !== undefined) {
+      validatePath(executable)
+      return registerSharedReviewTools(ctx, {
+        prepare: (pr, session) => callReviewMCP(executable, socketPath, session, "review_prepare", { pr }, 155_000),
+        status: session => callReviewMCP(executable, socketPath, session, "review_status", {}, 10_000),
+      })
+    }
     return registerSharedReviewTools(ctx, {
       prepare: (pr, session) => call(socketPath, "/prepare", { pr, session }, 150_000),
       status: session => call(socketPath, "/status", { session }, 5000),

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { createServer } from "node:http"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -18,7 +19,8 @@ test("fixture configuration appends one plugin and preserves all preexisting con
   assert.throws(() => appendSharedReviewPlugin(after, entry.package, "/different.sock"), /already configured/)
 })
 
-test("plugin reaches only prepare/status over a real socket and preserves existing tools", async t => {
+for (const executable of [undefined, process.env.TOOLS_PROGRAMMER_TEST_BINARY].filter((value, index) => !index || value)) {
+test(`plugin reaches only prepare/status over a real socket (${executable ? "MCP" : "direct"})`, async t => {
   const root = await mkdtemp(join(tmpdir(), "tp-addon-"))
   const socketPath = join(root, "chat.sock")
   const calls = []
@@ -32,12 +34,26 @@ test("plugin reaches only prepare/status over a real socket and preserves existi
   })
   t.after(async () => { await new Promise(resolve => server.close(resolve)); await rm(root, { recursive: true, force: true }) })
   const shell = { id: "fixture_shell" }, tools = [shell]
-  const ctx = { options: { socketPath }, tool: { transform: fn => fn({ list: () => tools, add: tool => tools.push(tool) }) } }
+  let options = { socketPath, executable }
+  if (executable) {
+    const input = join(root, "input.json"), output = join(root, "candidate.json")
+    const before = { plugins: [{ package: "existing" }], mcp: { servers: { fixture: {} } } }
+    await writeFile(input, JSON.stringify(before))
+    execFileSync(executable, ["integration", "prepare-review", input, output, root, socketPath])
+    const candidate = JSON.parse(await readFile(output, "utf8"))
+    assert.deepEqual(JSON.parse(await readFile(input, "utf8")), before)
+    assert.deepEqual(candidate.mcp, before.mcp)
+    assert.deepEqual(candidate.plugins[0], before.plugins[0])
+    options = candidate.plugins[1].options
+  }
+  const ctx = { options, tool: { transform: fn => fn({ list: () => tools, add: tool => tools.push(tool) }) } }
   await plugin.setup(ctx)
   assert.equal(tools[0], shell)
   const [, prepare, status] = tools
   assert.deepEqual(JSON.parse((await prepare.execute({ pr: 74 }, { sessionID: "ses_origin" })).content), { status: "awaiting_approval" })
   assert.deepEqual(JSON.parse((await status.execute({}, { sessionID: "ses_other" })).content), { status: "idle" })
   await assert.rejects(prepare.execute({ pr: 74, approved: true }, { sessionID: "ses_origin" }), /PR number/)
+  await assert.rejects(status.execute({ session: "ses_origin" }, { sessionID: "ses_other" }), /no arguments/)
   assert.deepEqual(calls, [["prepare", 74, "ses_origin"], ["status", "ses_other"]])
 })
+}
