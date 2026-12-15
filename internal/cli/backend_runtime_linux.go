@@ -1,0 +1,136 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"tools-programmer/internal/core"
+)
+
+const backendSudo = "/usr/bin/sudo"
+const backendPrivilegedLsof = "/usr/bin/lsof"
+
+type backendInspect func(context.Context, string) ([]string, error)
+
+func runBackend(ctx context.Context, _ string, args []string, _ io.Reader, _ io.Writer) (any, error) {
+	fs := flag.NewFlagSet("backend install", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	preview := fs.Bool("preview", false, "")
+	privileged := fs.Bool("sudo-lsof", false, "")
+	backupDir := fs.String("backup-dir", "", "")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || !*preview {
+		return nil, core.Fail("invalid_input", "use backend install --preview")
+	}
+	validBackupDir := true
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "backup-dir" {
+			validBackupDir = filepath.IsAbs(*backupDir) && filepath.Clean(*backupDir) == *backupDir
+		}
+	})
+	if !validBackupDir {
+		return nil, core.Fail("invalid_input", "--backup-dir must be a clean absolute path")
+	}
+	if *privileged && os.Geteuid() == 0 {
+		return nil, core.Fail("invalid_input", "run tools-programmer as your normal user, not with sudo")
+	}
+	return previewBackendAt(ctx, *backupDir, *privileged)
+}
+
+func backendCommand(ctx context.Context, command string, duration time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, duration)
+	defer cancel()
+	return exec.CommandContext(ctx, command, args...).Output()
+}
+
+func backendProperty(ctx context.Context, unit, property string) (string, error) {
+	out, err := backendCommand(ctx, "systemctl", 5*time.Second, "--user", "show", unit, "-p", property, "--value")
+	return strings.TrimSpace(string(out)), err
+}
+func backendPrerequisiteBlockers(ctx context.Context, privileged bool) []string {
+	var blockers []string
+	if privileged {
+		for _, path := range []string{backendSudo, backendPrivilegedLsof} {
+			if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+				blockers = append(blockers, "--sudo-lsof requires system sudo and lsof executables")
+				break
+			}
+		}
+	} else if _, err := exec.LookPath("lsof"); err != nil {
+		blockers = append(blockers, "lsof is required to check database users")
+	}
+	if kill, err := backendProperty(ctx, frontendUnit, "KillMode"); err != nil || kill != "control-group" {
+		blockers = append(blockers, "OpenChamber must use control-group shutdown")
+	}
+	if drop, err := backendProperty(ctx, frontendUnit, "DropInPaths"); err != nil || drop != "" {
+		blockers = append(blockers, "existing OpenChamber overrides cannot be migrated or could not be checked")
+	}
+	if loaded, err := backendProperty(ctx, backendUnit, "LoadState"); err != nil || loaded != "not-found" {
+		blockers = append(blockers, "the stable unit name is already in use or unavailable")
+	}
+	return blockers
+}
+func backendDatabaseInspector(privileged bool) backendInspect {
+	if privileged {
+		return func(ctx context.Context, db string) ([]string, error) {
+			return scanBackendDatabaseUsers(ctx, db, backendSudo, []string{"-n", "--", backendPrivilegedLsof})
+		}
+	}
+	return func(ctx context.Context, db string) ([]string, error) {
+		return scanBackendDatabaseUsers(ctx, db, "lsof", nil)
+	}
+}
+
+func scanBackendDatabaseUsers(ctx context.Context, db, program string, prefix []string) ([]string, error) {
+	args := []string{"-Fp", "--", db}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Lstat(db + suffix); err == nil {
+			args = append(args, db+suffix)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, errors.New("could not determine which SQLite sidecar files to inspect")
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, program, append(slices.Clone(prefix), args...)...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	// Output may be incomplete even when lsof exits successfully with PIDs.
+	// Do not echo raw diagnostics: they may contain unrelated filesystem paths.
+	if len(bytes.TrimSpace(stderr.Bytes())) != 0 {
+		if len(prefix) != 0 {
+			return nil, errors.New("privileged SQLite inspection failed or reported diagnostics; run sudo -v in the same terminal and check the read-only preview")
+		}
+		return nil, errors.New("lsof could not reliably inspect SQLite file users; it reported diagnostics")
+	}
+	if err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 && len(out) == 0 {
+			return nil, nil
+		}
+		return nil, errors.New("lsof could not complete SQLite file inspection")
+	}
+	var pids []string
+	for _, record := range strings.Fields(string(out)) {
+		pid, found := strings.CutPrefix(record, "p")
+		if n, err := strconv.Atoi(pid); !found || err != nil || n <= 0 {
+			return nil, errors.New("invalid lsof output")
+		}
+		pids = append(pids, pid)
+	}
+	sort.Strings(pids)
+	if len(pids) == 0 {
+		return nil, errors.New("lsof reported success without SQLite file-user records")
+	}
+	return slices.Compact(pids), nil
+}

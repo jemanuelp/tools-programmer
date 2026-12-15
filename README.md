@@ -355,6 +355,16 @@ Without the flag (or with `=false`), the tool is absent and calls are rejected w
 
 ### Safe OpenCode registration
 
+On Linux, `tools-programmer backend install --preview` reports the proposed
+OpenCode loopback backend and checks local prerequisites without stopping
+services or writing settings. Inspect `preflight_passed` and `blockers` in
+the JSON.
+
+Use `--backup-dir /absolute/path` to check a pre-existing private directory
+on a separate mounted filesystem. If file-user inspection is blocked by
+permissions, authenticate in your terminal with `sudo -v` and add
+`--sudo-lsof`; run `tools-programmer` as your normal user.
+
 For V1 setup, `sync opencode` first verifies an installed OpenCode **1.18.30**,
 then runs `skill sync opencode`,
 `integration sync opencode`, and `mcp install opencode` in that order. It
