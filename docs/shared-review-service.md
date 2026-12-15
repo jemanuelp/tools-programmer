@@ -61,12 +61,29 @@ the source checkout or any source copy. An ancestor `.opencode` directory
 intentionally prevents executor startup; do not remove or bypass that guard.
 
 The additive OpenCode V2 package lives at `integrations/opencode/review-chat-shared-plugin`.
-Its only setting is an absolute `socketPath`; it uses the socket for request
-preparation and status. The add-entry helper creates a configuration candidate
+It takes an absolute `socketPath` and, for MCP transport, an absolute
+`executable`. With the executable configured, each plugin invocation starts
+a private stdio MCP process with the runtime's originating session fixed
+at launch. The model can supply a PR number, but cannot supply a session
+ID or authorize execution. This process is not a global MCP entry. Older
+socket-only configurations retain the direct transport. The add-entry helper creates a configuration candidate
 in memory and does not write or replace existing configuration. The parent
 `integrations/opencode` directory must accompany the package because it imports
 the shared tool registration module. Do not point the global configuration at a
 development worktree for a permanent service.
+
+To prepare a disposable configuration candidate from an existing V2
+configuration, use `tools-programmer integration prepare-review INPUT OUTPUT
+PLUGIN_DIR SOCKET` with absolute paths. `OUTPUT` must not exist. The command
+writes a private candidate with the current CLI's absolute executable path;
+use a retained binary, not `go run`. It does not edit `INPUT`, stage the
+plugin package, or start the review service. Treat the output as sensitive
+because it retains the input settings.
+
+Use `tools-programmer integration stage-review-plugin DIRECTORY` first to
+unpack the embedded selector into an existing private (`0700`) directory.
+Use the returned `plugin` path as `PLUGIN_DIR`. Repeating staging reuses
+the same content-addressed bundle and refuses modified assets.
 
 Before installation, run a synthetic trial under distinct identities. Confirm
 that the desktop client can prepare/read status but cannot authorize, read
@@ -76,11 +93,49 @@ agents, tools and settings intact.
 
 ## Deployment checks and rollback
 
+### Opt-in provisioning on Linux
+
+On a systemd machine, assemble a trusted, root-owned staging directory with
+`bin/{node,opencode,tools-programmer}` for the target platform and the release's
+`integrations/opencode/` tree, including `deploy/`. Verify those binaries and
+artifacts before staging them; the installer does not download them. Use a
+root-controlled path with no symlink or writable parent (for example under
+`/root`). Copy `deploy/service.example.json` outside the bundle and set the
+deployment-specific values. Keep the two credential files separate, mode `0600`.
+
+Run explicitly as root (Python 3 and systemd required):
+
+```sh
+/usr/bin/python3 -I /root/review-bundle/integrations/opencode/deploy/install_tools_review.py \
+  --config /root/review-input/service.json \
+  --chat-password-file /root/review-input/chat-password \
+  --model-key-file /root/review-input/model-key
+```
+
+The installer provisions the dedicated account, fixed-path runtime, protected
+configuration and credentials, then enables and starts the unit. Success
+requires an active service and a responding Unix socket. It does not configure
+OpenCode, enroll desktop users in the socket group, or provision an optional
+GitHub credential. Identical files are accepted on reentry. A conflict is not
+an upgrade: inspect it and use a separately authorized maintenance procedure
+instead of overwriting it. If a step fails, installed files may remain; the
+installer does not delete accounts or unrelated state.
+If an interrupted install leaves `/run/tools-review-install.lock`, do not
+remove it while another installer is running. After confirming the previous
+installer has stopped, remove only that lock and rerun with the same inputs.
+
 The proposed unit and example configuration are in `integrations/opencode/deploy`.
 Stage the integration tree and the selected Node, OpenCode, and tools-programmer
 binaries under the root-owned paths shown in the unit. Keep the approved
 checkout and registered project database in a service-private directory with
 mode `0700`.
+
+After explicitly provisioning the unit and its credentials, an authorized
+operator can use `tools-programmer integration start-review-service` to
+enable automatic boot startup and start the system service in one step.
+It verifies the named unit, service identity, and enabled/active state.
+That check is not proof of socket readiness or external authorization.
+Do not run it as part of an isolated fixture test or baseline sync.
 
 - **Socket permissions:** Do not grant the desktop account membership in a
   group that can read service configuration or credentials. The pilot assigned
