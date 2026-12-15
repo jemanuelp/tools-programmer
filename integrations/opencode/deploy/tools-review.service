@@ -1,0 +1,31 @@
+[Unit]
+Description=Tools Programmer shared review service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tools-review
+Group=tools-review-clients
+ExecStart=/opt/tools-review/bin/node /opt/tools-review/integrations/opencode/review-service-main.mjs /etc/tools-review/service.json
+LoadCredential=chat-password:/etc/tools-review/credentials/chat-password
+LoadCredential=model-key:/etc/tools-review/credentials/model-key
+# Add a github-read-token credential only if the configured repository needs it.
+RuntimeDirectory=tools-review
+RuntimeDirectoryMode=0750
+StateDirectory=tools-review
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/tools-review
+Environment=TMPDIR=/var/lib/tools-review
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+KillMode=control-group
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
