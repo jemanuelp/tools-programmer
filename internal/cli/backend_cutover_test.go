@@ -3,11 +3,13 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -183,6 +185,20 @@ printf 'p123\n'
 	if len(pids) != 0 || err == nil || !strings.Contains(err.Error(), "privileged SQLite inspection failed") ||
 		strings.Contains(err.Error(), "private diagnostic") {
 		t.Fatalf("privileged refusal: %v %v", pids, err)
+	}
+}
+
+func TestBackendMutatorsRequireInteractiveTerminal(t *testing.T) {
+	for _, args := range [][]string{
+		{"backend", "install", "--session", "ses_test", "--directory", "/project"},
+		{"backend", "install", "--session", "ses_test", "--directory", "/project", "--sudo-lsof"},
+		{"backend", "uninstall"},
+	} {
+		var out bytes.Buffer
+		code := RunWithIO(context.Background(), args, io.NopCloser(strings.NewReader("MIGRATE\n")), &out, io.Discard, nil)
+		if code != 1 || !strings.Contains(out.String(), `"terminal_required"`) {
+			t.Fatalf("%v: exit %d %s", args, code, &out)
+		}
 	}
 }
 

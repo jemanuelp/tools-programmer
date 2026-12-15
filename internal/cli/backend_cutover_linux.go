@@ -22,6 +22,7 @@ const (
 )
 
 type backendSession struct{ id, directory string }
+
 type backendRuntime struct {
 	control     func(context.Context, ...string) error
 	quiescent   func(context.Context) error
@@ -147,6 +148,7 @@ func installBackend(ctx context.Context, home, binary string, p backendPreview, 
 	r.Installed = true
 	return r, nil
 }
+
 func uninstallBackend(ctx context.Context, p backendPreview, rt backendRuntime) error {
 	unit, drop, state := p.Destinations[0], p.Destinations[1], p.Destinations[2]
 	info, err := os.Lstat(state)
@@ -271,6 +273,7 @@ func publishBackendFile(source, target string) error {
 	}
 	return syncBackendDir(filepath.Dir(target))
 }
+
 func syncBackendDir(path string) error {
 	f, err := os.Open(path)
 	if err != nil {

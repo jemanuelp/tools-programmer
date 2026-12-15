@@ -360,10 +360,41 @@ OpenCode loopback backend and checks local prerequisites without stopping
 services or writing settings. Inspect `preflight_passed` and `blockers` in
 the JSON.
 
-Use `--backup-dir /absolute/path` to check a pre-existing private directory
-on a separate mounted filesystem. If file-user inspection is blocked by
-permissions, authenticate in your terminal with `sudo -v` and add
-`--sudo-lsof`; run `tools-programmer` as your normal user.
+To migrate, close other OpenCode clients and use a separate interactive
+terminal; the OpenChamber session may disconnect:
+
+```sh
+tools-programmer backend install --session SESSION_ID --directory /absolute/project/path
+```
+
+`MIGRATE` confirms downtime. The installer verifies a private SQLite backup
+and checks authenticated session identity and exact message IDs before
+reconnecting OpenChamber. The result includes the verified backup path.
+Add `--backup-dir /absolute/path` to either install or preview to use a
+pre-existing private directory (owned by you, mode `0700`) on a separate
+mounted filesystem. The preflight checks free space on that destination.
+If it is not mounted, the installer refuses rather than falling back to the
+root or SQLite filesystem. Omitting the option keeps the home-directory default.
+Preview blocks if `lsof` cannot reliably inspect SQLite file users. A clean
+inspection before cutover does not mean the current database is closed:
+the installer checks again after stopping OpenChamber and refuses to proceed
+while any SQLite file is still open.
+If permissions prevent `lsof` from completing the inspection, authenticate
+with `sudo -v` in the independent terminal and add `--sudo-lsof` to preview
+and install. Run `tools-programmer` itself as your normal user. Preview
+does not prompt; with this flag only the fixed system `lsof` command runs
+with privileges, against the database and its SQLite sidecars. Install can
+ask you to refresh sudo authentication after the backup, before starting
+the new backend. If inspection remains uncertain, do not proceed.
+Neither mutating command runs from inside the OpenChamber service cgroup;
+use a separate terminal rather than OpenChamber's terminal or Run button.
+`tools-programmer backend uninstall` uses the same terminal requirement and
+asks for `REVERT`. It removes only unchanged installer-owned service files
+and restarts the previous OpenChamber service. Backups are retained; SQLite is
+never restored automatically. If ownership cannot be verified, the command
+stops rather than overwriting or removing a changed file.
+
+These commands do not install the review plugin or edit OpenCode settings.
 
 For V1 setup, `sync opencode` first verifies an installed OpenCode **1.18.30**,
 then runs `skill sync opencode`,

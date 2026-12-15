@@ -55,6 +55,8 @@ review report import --project NAME --pr N --base FULL_SHA --candidate FULL_SHA 
 review report list   --project NAME --pr N --base FULL_SHA --candidate FULL_SHA
 agents install v1fintech [--preview | --replace]
 backend install --preview [--backup-dir PATH] [--sudo-lsof]
+backend install --session ID --directory PATH [--backup-dir PATH] [--sudo-lsof] (Linux; interactive)
+backend uninstall (Linux; interactive)
 approval plan   --project NAME --prs 1,2
 approval show   --id PLAN_ID
 approval apply  --id PLAN_ID
@@ -134,9 +136,9 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 		return emit(nil, core.Fail("invalid_input", "expected command and subcommand; use --help"))
 	}
 	command := remaining[0] + " " + remaining[1]
-	if command == "backend install" {
+	if command == "backend install" || command == "backend uninstall" {
 		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
-			fmt.Fprintln(out, "backend install --preview [--backup-dir PATH] [--sudo-lsof]")
+			fmt.Fprintln(out, "backend install --preview [--backup-dir PATH] [--sudo-lsof]\nbackend install --session ID --directory PATH [--backup-dir PATH] [--sudo-lsof]\nbackend uninstall")
 			return 0
 		}
 		result, err := runBackend(ctx, command, remaining[2:], in, stderr)

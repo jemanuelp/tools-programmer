@@ -3,9 +3,10 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
+
+	"golang.org/x/sys/unix"
 )
 
 func backendBackupSpace(database, destination string) error {

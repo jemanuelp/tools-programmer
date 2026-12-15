@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,41 +14,150 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 	"tools-programmer/internal/core"
 )
+
+var backendSessionID = regexp.MustCompile(`^ses_[a-zA-Z0-9]+$`)
 
 const backendSudo = "/usr/bin/sudo"
 const backendPrivilegedLsof = "/usr/bin/lsof"
 
 type backendInspect func(context.Context, string) ([]string, error)
 
-func runBackend(ctx context.Context, _ string, args []string, _ io.Reader, _ io.Writer) (any, error) {
-	fs := flag.NewFlagSet("backend install", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
-	preview := fs.Bool("preview", false, "")
-	privileged := fs.Bool("sudo-lsof", false, "")
-	backupDir := fs.String("backup-dir", "", "")
-	if fs.Parse(args) != nil || fs.NArg() != 0 || !*preview {
-		return nil, core.Fail("invalid_input", "use backend install --preview")
-	}
-	validBackupDir := true
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "backup-dir" {
-			validBackupDir = filepath.IsAbs(*backupDir) && filepath.Clean(*backupDir) == *backupDir
+func runBackend(ctx context.Context, command string, args []string, in io.Reader, stderr io.Writer) (any, error) {
+	var session backendSession
+	var backupDir string
+	var privileged bool
+	if command == "backend install" {
+		fs := flag.NewFlagSet(command, flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		preview := fs.Bool("preview", false, "")
+		fs.BoolVar(&privileged, "sudo-lsof", false, "")
+		fs.StringVar(&backupDir, "backup-dir", "", "")
+		fs.StringVar(&session.id, "session", "", "")
+		fs.StringVar(&session.directory, "directory", "", "")
+		if fs.Parse(args) != nil || fs.NArg() != 0 {
+			return nil, core.Fail("invalid_input", "invalid backend install flags")
 		}
-	})
-	if !validBackupDir {
-		return nil, core.Fail("invalid_input", "--backup-dir must be a clean absolute path")
+		validBackupDir := true
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "backup-dir" {
+				validBackupDir = filepath.IsAbs(backupDir) && filepath.Clean(backupDir) == backupDir
+			}
+		})
+		if !validBackupDir {
+			return nil, core.Fail("invalid_input", "--backup-dir must be a clean absolute path")
+		}
+		if privileged && os.Geteuid() == 0 {
+			return nil, core.Fail("invalid_input", "run tools-programmer as your normal user, not with sudo")
+		}
+		if *preview {
+			if session != (backendSession{}) {
+				return nil, core.Fail("invalid_input", "--preview does not accept session or project arguments")
+			}
+			return previewBackendAt(ctx, backupDir, privileged)
+		}
+		if !backendSessionID.MatchString(session.id) || !filepath.IsAbs(session.directory) {
+			return nil, core.Fail("invalid_input", "use --session ID --directory ABSOLUTE_PATH, or --preview")
+		}
+	} else if len(args) != 0 {
+		return nil, core.Fail("invalid_input", "backend uninstall takes no arguments")
 	}
-	if *privileged && os.Geteuid() == 0 {
-		return nil, core.Fail("invalid_input", "run tools-programmer as your normal user, not with sudo")
+	input, okIn := in.(*os.File)
+	output, okOut := stderr.(*os.File)
+	isTTY := func(f *os.File) bool {
+		_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+		return err == nil
 	}
-	return previewBackendAt(ctx, *backupDir, *privileged)
+	if !okIn || !okOut || !isTTY(input) || !isTTY(output) {
+		return nil, core.Fail("terminal_required", "run the backend change from an independent interactive terminal")
+	}
+	if err := requireIndependentBackendTerminal(ctx); err != nil {
+		return nil, err
+	}
+	p, err := backendPaths()
+	if err != nil {
+		return nil, err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	config, err := os.Open(filepath.Dir(p.Destinations[2]))
+	if err != nil {
+		return nil, err
+	}
+	defer config.Close()
+	// Serialize both CLI mutators before reading or creating ownership state.
+	if err := unix.Flock(int(config.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		return nil, core.Fail("backend_busy", "could not acquire the backend migration lock")
+	}
+	confirm := "REVERT"
+	rt := localBackendRuntime(p, privileged)
+	if command == "backend install" {
+		p, err = previewBackendAt(ctx, backupDir, privileged)
+		if err != nil || !p.Ready {
+			return p, core.Fail("preflight_failed", "stable backend preflight did not pass")
+		}
+		confirm = "MIGRATE"
+	}
+	fmt.Fprintf(stderr, "This interrupts OpenChamber. Type %s to proceed: ", confirm)
+	line, err := bufio.NewReader(io.LimitReader(in, 128)).ReadString('\n')
+	if err != nil || strings.TrimSpace(line) != confirm || ctx.Err() != nil {
+		return nil, core.Fail("cancelled", "no changes made")
+	}
+	if err := requireIndependentBackendTerminal(ctx); err != nil {
+		return nil, err
+	}
+	if command == "backend uninstall" {
+		if err := uninstallBackend(ctx, p, rt); err != nil {
+			return nil, core.Fail("backend_recovery_required", err.Error())
+		}
+		return backendResult{}, nil
+	}
+	// Recheck mutable preconditions after waiting for interactive confirmation.
+	p, err = previewBackendAt(ctx, backupDir, privileged)
+	if err != nil || !p.Ready {
+		return p, core.Fail("preflight_failed", "stable backend preflight did not pass")
+	}
+	if backupDir != "" {
+		target, err := openExternalBackendBackup(backupDir, p.Database)
+		if err != nil {
+			return nil, core.Fail("preflight_failed", err.Error())
+		}
+		defer target.Close()
+		if err := backendBackupSpace(p.Database, backendBackupFDPath(target)); err != nil {
+			return nil, core.Fail("preflight_failed", err.Error())
+		}
+		p.backupHandle = target
+	}
+	if privileged {
+		rt.afterBackup = func(ctx context.Context) error {
+			// The copy can outlast the sudo timestamp. Revalidate in the same
+			// terminal before the second privileged inspection and service start.
+			ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, backendSudo, "-v")
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, output
+			if err := cmd.Run(); err != nil {
+				return errors.New("could not refresh sudo authentication for read-only SQLite inspection")
+			}
+			return rt.quiescent(ctx)
+		}
+	}
+	result, err := installBackend(ctx, home, filepath.Join(home, ".opencode", "bin", "opencode"), p, session, rt)
+	if err != nil {
+		return result, core.Fail("backend_install_failed", err.Error())
+	}
+	return result, nil
 }
 
 func backendCommand(ctx context.Context, command string, duration time.Duration, args ...string) ([]byte, error) {
@@ -60,6 +170,7 @@ func backendProperty(ctx context.Context, unit, property string) (string, error)
 	out, err := backendCommand(ctx, "systemctl", 5*time.Second, "--user", "show", unit, "-p", property, "--value")
 	return strings.TrimSpace(string(out)), err
 }
+
 func requireIndependentBackendTerminal(ctx context.Context) error {
 	service, err := backendProperty(ctx, frontendUnit, "ControlGroup")
 	if err != nil {
@@ -115,6 +226,7 @@ func verifyBackendTerminalCgroup(membership, service string) error {
 	}
 	return nil
 }
+
 func backendPrerequisiteBlockers(ctx context.Context, privileged bool) []string {
 	var blockers []string
 	if privileged {
@@ -138,6 +250,82 @@ func backendPrerequisiteBlockers(ctx context.Context, privileged bool) []string 
 	}
 	return blockers
 }
+
+func localBackendRuntime(p backendPreview, privileged bool) backendRuntime {
+	inspect := backendDatabaseInspector(privileged)
+	return backendRuntime{
+		control: func(ctx context.Context, args ...string) error {
+			if _, err := backendCommand(ctx, "systemctl", 30*time.Second, append([]string{"--user"}, args...)...); err != nil {
+				return fmt.Errorf("systemd did not confirm %s", strings.Join(args, " "))
+			}
+			if len(args) == 2 && args[0] == "start" {
+				if active, err := backendProperty(ctx, args[1], "ActiveState"); err != nil || active != "active" {
+					return fmt.Errorf("systemd did not confirm %s is active", args[1])
+				}
+			}
+			return nil
+		},
+		quiescent: func(ctx context.Context) error {
+			pids, err := inspect(ctx, p.Database)
+			if err != nil {
+				return err
+			}
+			if len(pids) != 0 {
+				return errors.New("SQLite is still open after stopping OpenChamber")
+			}
+			out, err := backendCommand(ctx, "ss", 5*time.Second, "-ltnH", "sport = :4096")
+			if err != nil || len(bytes.TrimSpace(out)) != 0 {
+				return errors.New("could not confirm port 4096 is free")
+			}
+			return nil
+		},
+		verify: func(ctx context.Context, password string, s backendSession, ids []string) error {
+			ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			defer cancel()
+			check := func(ctx context.Context) bool { return stableListener(ctx) }
+			if err := waitForBackend(ctx, check); err != nil {
+				return errors.New("stable service did not own an exclusive loopback listener")
+			}
+			return verifyBackendHistory(ctx, "http://"+p.Address, password, s, ids)
+		},
+		connected: func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			defer cancel()
+			if err := waitForBackend(ctx, func(ctx context.Context) bool {
+				if !stableListener(ctx) {
+					return false
+				}
+				pid := servicePID(ctx, frontendUnit)
+				stable := servicePID(ctx, backendUnit)
+				out, err := backendCommand(ctx, "ss", 5*time.Second, "-tnpH", "state", "established", "dport = :4096")
+				pids, dbErr := inspect(ctx, p.Database)
+				return err == nil && dbErr == nil && len(pids) == 1 && stable != "" && pids[0] == stable &&
+					pid != "" && strings.Contains(string(out), "pid="+pid+",")
+			}); err != nil {
+				return errors.New("OpenChamber connection and exclusive stable SQLite ownership were not verified")
+			}
+			return nil
+		},
+	}
+}
+
+func servicePID(ctx context.Context, unit string) string {
+	raw, err := backendProperty(ctx, unit, "MainPID")
+	n, parseErr := strconv.Atoi(raw)
+	if err != nil || parseErr != nil || n <= 1 {
+		return ""
+	}
+	return raw
+}
+
+func stableListener(ctx context.Context) bool {
+	pid := servicePID(ctx, backendUnit)
+	out, err := backendCommand(ctx, "ss", 5*time.Second, "-ltnpH", "sport = :4096")
+	cols := strings.Fields(string(out))
+	return pid != "" && err == nil && len(cols) >= 5 && cols[3] == "127.0.0.1:4096" &&
+		!strings.Contains(strings.TrimSpace(string(out)), "\n") && strings.Contains(string(out), "pid="+pid+",")
+}
+
 func backendDatabaseInspector(privileged bool) backendInspect {
 	if privileged {
 		return func(ctx context.Context, db string) ([]string, error) {
@@ -193,6 +381,7 @@ func scanBackendDatabaseUsers(ctx context.Context, db, program string, prefix []
 	}
 	return slices.Compact(pids), nil
 }
+
 func waitForBackend(ctx context.Context, check func(context.Context) bool) error {
 	t := time.NewTicker(300 * time.Millisecond)
 	defer t.Stop()
