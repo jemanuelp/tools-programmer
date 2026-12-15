@@ -64,7 +64,7 @@ export function prepareReviewRuntime(root, options, ports, source = process.env)
   }
 }
 
-async function freePort() {
+export async function freePort() {
   const listener = createServer()
   await new Promise((ok, reject) => {
     listener.once("error", reject)
@@ -75,7 +75,7 @@ async function freePort() {
   return port
 }
 
-async function waitFor(url, child, headers, read, signal) {
+export async function waitFor(url, child, headers, read, signal) {
   for (let attempt = 0; attempt < 50 && !signal.aborted; attempt++) {
     if (child.exitCode !== null || child.signalCode !== null) break
     try {
@@ -87,7 +87,7 @@ async function waitFor(url, child, headers, read, signal) {
   throw new Error("The dedicated review service did not become ready")
 }
 
-async function stop(child) {
+export async function stop(child) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
   const closed = new Promise(resolve => child.once("close", resolve))
   const clock = new AbortController()
