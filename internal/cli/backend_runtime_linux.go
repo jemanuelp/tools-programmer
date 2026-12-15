@@ -48,9 +48,13 @@ func runBackend(ctx context.Context, command string, args []string, in io.Reader
 			return nil, core.Fail("invalid_input", "invalid backend install flags")
 		}
 		validBackupDir := true
+		hasSessionSelector := false
 		fs.Visit(func(f *flag.Flag) {
-			if f.Name == "backup-dir" {
+			switch f.Name {
+			case "backup-dir":
 				validBackupDir = filepath.IsAbs(backupDir) && filepath.Clean(backupDir) == backupDir
+			case "session", "directory":
+				hasSessionSelector = true
 			}
 		})
 		if !validBackupDir {
@@ -60,7 +64,7 @@ func runBackend(ctx context.Context, command string, args []string, in io.Reader
 			return nil, core.Fail("invalid_input", "run tools-programmer as your normal user, not with sudo")
 		}
 		if *preview {
-			if session != (backendSession{}) {
+			if hasSessionSelector {
 				return nil, core.Fail("invalid_input", "--preview does not accept session or project arguments")
 			}
 			return previewBackendAt(ctx, backupDir, privileged)

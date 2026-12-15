@@ -22,6 +22,35 @@ import (
 	"time"
 )
 
+func TestBackendPreviewRejectsExplicitEmptySelectors(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "data"))
+	t.Setenv("PATH", root)
+
+	for _, option := range []string{"--session", "--directory"} {
+		t.Run(option, func(t *testing.T) {
+			var out, stderr bytes.Buffer
+			code := RunWithIO(context.Background(),
+				[]string{"backend", "install", "--preview", option, ""},
+				io.NopCloser(strings.NewReader("")), &out, &stderr, nil)
+			var result envelope
+			err := json.Unmarshal(out.Bytes(), &result)
+			if err != nil || code != 1 || result.Error == nil ||
+				result.Error.Code != "invalid_input" ||
+				result.Error.Message != "--preview does not accept session or project arguments" ||
+				stderr.Len() != 0 {
+				t.Fatalf("exit=%d stdout=%s stderr=%s", code, &out, &stderr)
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("preview changed isolated home: entries=%v error=%v", entries, err)
+			}
+		})
+	}
+}
+
 func TestBackendCutoverLifecycle(t *testing.T) {
 	for _, scenario := range []string{"rollback", "reconnect", "uninstall", "modified", "auth-expired"} {
 		t.Run(scenario, func(t *testing.T) {
