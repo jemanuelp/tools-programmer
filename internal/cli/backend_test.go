@@ -103,6 +103,33 @@ esac
 		t.Fatalf("unsafe shutdown was not reported by preview: exit %d, output %s", code, &out)
 	}
 }
+
+func TestBackendTerminalRequiresIndependentCgroup(t *testing.T) {
+	const group = "/user.slice/user@1000.service/app.slice/openchamber.service"
+	for _, tc := range []struct {
+		name, membership, service string
+		allowed                   bool
+	}{
+		{"service itself", "0::" + group + "\n", group, false},
+		{"service descendant", "0::" + group + "/terminal\n", group, false},
+		{"separate scope", "0::/user.slice/session-5.scope\n", group, true},
+		{"shared prefix only", "0::" + group + "-other.scope\n", group, true},
+		{"legacy systemd hierarchy", "2:name=systemd:" + group + "\n", group, false},
+		{"missing systemd hierarchy", "3:cpu:/other\n", group, false},
+		{"unknown service group", "0::/other\n", "", false},
+		{"hidden service group", "0::/other\n", "/", false},
+		{"hidden process group", "0::/\n", group, false},
+		{"duplicate hierarchy", "0::/other\n0::" + group + "\n", group, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := verifyBackendTerminalCgroup(tc.membership, tc.service)
+			if (err == nil) != tc.allowed {
+				t.Fatalf("allowed=%v, error=%v", tc.allowed, err)
+			}
+		})
+	}
+}
+
 func TestBackendPreviewRejectsBackupOnDatabaseFilesystem(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

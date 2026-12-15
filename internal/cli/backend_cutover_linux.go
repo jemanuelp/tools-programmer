@@ -2,8 +2,11 @@ package cli
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -15,7 +18,144 @@ const (
 )
 
 type backendSession struct{ id, directory string }
+type backendRuntime struct {
+	control     func(context.Context, ...string) error
+	quiescent   func(context.Context) error
+	afterBackup func(context.Context) error
+	verify      func(context.Context, string, backendSession, []string) error
+	connected   func(context.Context) error
+}
 
+type backendResult struct {
+	Backup     string `json:"backup,omitempty"`
+	Installed  bool   `json:"installed"`
+	RolledBack bool   `json:"rolled_back"`
+}
+
+func uninstallBackend(ctx context.Context, p backendPreview, rt backendRuntime) error {
+	unit, drop, state := p.Destinations[0], p.Destinations[1], p.Destinations[2]
+	info, err := os.Lstat(state)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		return errors.New("no verified private migration state; no changes made")
+	}
+	manifest, err := readBackendFile(filepath.Join(state, "manifest.json"))
+	var fingerprints [][32]byte
+	if err != nil || json.Unmarshal(manifest, &fingerprints) != nil || len(fingerprints) != 3 {
+		return errors.New("migration ownership manifest unavailable or invalid; no changes made")
+	}
+	names := []string{"unit", "drop", "backend.env"}
+	for i, name := range names {
+		b, err := readBackendFile(filepath.Join(state, name))
+		if err != nil || sha256.Sum256(b) != fingerprints[i] {
+			return errors.New("migration state was modified; no changes made")
+		}
+	}
+	owned := func(path string, index int) (bool, error) {
+		b, err := readBackendFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		installed, statErr := os.Lstat(path)
+		staged, stagedErr := os.Lstat(filepath.Join(state, names[index]))
+		if err != nil || statErr != nil || stagedErr != nil || !os.SameFile(installed, staged) ||
+			sha256.Sum256(b) != fingerprints[index] {
+			return false, fmt.Errorf("unowned or modified service file at %s; manual recovery required", path)
+		}
+		return true, nil
+	}
+	hasUnit, err := owned(unit, 0)
+	if err != nil {
+		return err
+	}
+	hasDrop, err := owned(drop, 1)
+	if err != nil {
+		return err
+	}
+	if hasDrop {
+		if err := rt.control(ctx, "stop", frontendUnit); err != nil {
+			return err
+		}
+	}
+	if hasUnit {
+		if err := rt.control(ctx, "stop", backendUnit); err != nil {
+			return err
+		}
+	}
+	for _, candidate := range []struct {
+		path string
+		i    int
+		has  bool
+	}{{drop, 1, hasDrop}, {unit, 0, hasUnit}} {
+		if candidate.has {
+			if ok, err := owned(candidate.path, candidate.i); err != nil || !ok {
+				return errors.New("service file changed during recovery; manual recovery required")
+			}
+			if err := os.Remove(candidate.path); err != nil {
+				return err
+			}
+			if err := syncBackendDir(filepath.Dir(candidate.path)); err != nil {
+				return err
+			}
+		}
+	}
+	// Reload even on recovery after an earlier unlink followed by interruption.
+	if err := rt.control(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+	if err := rt.control(ctx, "start", frontendUnit); err != nil {
+		return err
+	}
+	for i, name := range names {
+		path := filepath.Join(state, name)
+		b, err := readBackendFile(path)
+		if err != nil || sha256.Sum256(b) != fingerprints[i] {
+			return errors.New("service restarted, but modified migration state was preserved")
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+	}
+	if err := os.Remove(filepath.Join(state, "manifest.json")); err != nil {
+		return err
+	}
+	if err := os.Remove(state); err != nil {
+		return err
+	}
+	return syncBackendDir(filepath.Dir(state))
+}
+
+func writeBackendFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
+}
+
+func readBackendFile(path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || info.Size() > 16<<10 {
+		return nil, errors.New("invalid managed file")
+	}
+	return os.ReadFile(path)
+}
+
+func publishBackendFile(source, target string) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		return err
+	}
+	if err := os.Link(source, target); err != nil {
+		return err
+	}
+	return syncBackendDir(filepath.Dir(target))
+}
 func syncBackendDir(path string) error {
 	f, err := os.Open(path)
 	if err != nil {

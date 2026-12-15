@@ -60,6 +60,61 @@ func backendProperty(ctx context.Context, unit, property string) (string, error)
 	out, err := backendCommand(ctx, "systemctl", 5*time.Second, "--user", "show", unit, "-p", property, "--value")
 	return strings.TrimSpace(string(out)), err
 }
+func requireIndependentBackendTerminal(ctx context.Context) error {
+	service, err := backendProperty(ctx, frontendUnit, "ControlGroup")
+	if err != nil {
+		return core.Fail("terminal_unverified", "could not verify the OpenChamber service cgroup; no changes made")
+	}
+	membership, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		return core.Fail("terminal_unverified", "could not read this terminal's process cgroup; no changes made")
+	}
+	return verifyBackendTerminalCgroup(string(membership), service)
+}
+
+func verifyBackendTerminalCgroup(membership, service string) error {
+	unknown := func() error {
+		return core.Fail("terminal_unverified", "could not verify terminal isolation from OpenChamber; no changes made")
+	}
+	visibleGroup := func(path string) bool {
+		return filepath.IsAbs(path) && path != "/" && filepath.Clean(path) == path
+	}
+	if !visibleGroup(service) {
+		return unknown()
+	}
+	var unified, legacy string
+	for _, line := range strings.Split(strings.TrimSuffix(membership, "\n"), "\n") {
+		fields := strings.SplitN(line, ":", 3)
+		if len(fields) != 3 {
+			return unknown()
+		}
+		switch {
+		case fields[0] == "0" && fields[1] == "":
+			if unified != "" || fields[2] == "" {
+				return unknown()
+			}
+			unified = fields[2]
+		case slices.Contains(strings.Split(fields[1], ","), "name=systemd"):
+			if legacy != "" || fields[2] == "" {
+				return unknown()
+			}
+			legacy = fields[2]
+		}
+	}
+	// Hybrid installations may expose an additional unified line; systemd
+	// manages the named hierarchy when that hierarchy exists.
+	self := legacy
+	if self == "" {
+		self = unified
+	}
+	if !visibleGroup(self) {
+		return unknown()
+	}
+	if self == service || strings.HasPrefix(self, service+"/") {
+		return core.Fail("terminal_required", "this process is inside the OpenChamber service cgroup; use an independent interactive terminal")
+	}
+	return nil
+}
 func backendPrerequisiteBlockers(ctx context.Context, privileged bool) []string {
 	var blockers []string
 	if privileged {
