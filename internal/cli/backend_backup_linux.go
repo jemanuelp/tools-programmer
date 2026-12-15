@@ -60,6 +60,26 @@ func openExternalBackendBackup(path, database string) (*os.File, error) {
 
 // Anchor writes to the open filesystem, not a path that could fall back onto
 // root if the external disk is detached after the preflight.
+func (p backendPreview) backupWriteRoot(home string) string {
+	if p.backupHandle != nil {
+		return backendBackupFDPath(p.backupHandle)
+	}
+	return home
+}
+
 func backendBackupFDPath(f *os.File) string {
 	return fmt.Sprintf("/proc/self/fd/%d/", f.Fd())
+}
+
+func (p backendPreview) visibleBackupPath(backup string) (string, error) {
+	if p.backupHandle == nil {
+		return backup, nil
+	}
+	path := filepath.Join(p.BackupRoot, filepath.Base(filepath.Dir(backup)), filepath.Base(backup))
+	current, err := os.Stat(path)
+	written, writeErr := os.Stat(backup)
+	if err != nil || writeErr != nil || !os.SameFile(current, written) {
+		return "", errors.New("the verified backup is not accessible at the selected mount path")
+	}
+	return path, nil
 }

@@ -3,9 +3,13 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,4 +137,122 @@ func scanBackendDatabaseUsers(ctx context.Context, db, program string, prefix []
 		return nil, errors.New("lsof reported success without SQLite file-user records")
 	}
 	return slices.Compact(pids), nil
+}
+func waitForBackend(ctx context.Context, check func(context.Context) bool) error {
+	t := time.NewTicker(300 * time.Millisecond)
+	defer t.Stop()
+	for ctx.Err() == nil {
+		if check(ctx) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+	return ctx.Err()
+}
+
+func verifyBackendHistory(ctx context.Context, base, password string, s backendSession, ids []string) error {
+	transport := &http.Transport{} // No environment proxy or credential forwarding.
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 4 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	path := base + "/api/session/" + url.PathEscape(s.id)
+	get := func(endpoint, cursor string, auth bool, dst any) (int, error) {
+		q := url.Values{"location[directory]": {s.directory}}
+		if endpoint != path {
+			q.Set("limit", "100")
+			if cursor != "" {
+				q.Set("cursor", cursor)
+			}
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"?"+q.Encode(), nil)
+		if err != nil {
+			return 0, err
+		}
+		if auth {
+			req.SetBasicAuth("opencode", password)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK || dst == nil {
+			return res.StatusCode, nil
+		}
+		return res.StatusCode, json.NewDecoder(io.LimitReader(res.Body, 64<<20)).Decode(dst)
+	}
+	type sessionResponse struct {
+		Data struct {
+			ID, Directory string
+			Location      struct{ Directory string }
+		}
+	}
+	var current sessionResponse
+	if err := waitForBackend(ctx, func(context.Context) bool {
+		current = sessionResponse{}
+		status, err := get(path, "", true, &current)
+		return status == http.StatusOK && err == nil
+	}); err != nil {
+		return errors.New("authenticated OpenCode did not become ready")
+	}
+	if status, err := get(path, "", false, nil); err != nil || status != http.StatusUnauthorized {
+		return errors.New("OpenCode did not reject the anonymous request with HTTP 401")
+	}
+	dir := current.Data.Directory
+	if dir == "" {
+		dir = current.Data.Location.Directory
+	}
+	if current.Data.ID != s.id || dir != s.directory {
+		return errors.New("OpenCode session identity or directory mismatch")
+	}
+	expected := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		expected[id] = true
+	}
+	cursor := ""
+	seen := map[string]bool{}
+	for range len(ids) + 1 {
+		var page struct {
+			Data []struct {
+				ID            string
+				Info, Message struct{ ID string }
+			}
+			Cursor struct{ Next string }
+		}
+		status, err := get(path+"/message", cursor, true, &page)
+		switch {
+		case status != 0 && status != http.StatusOK:
+			return fmt.Errorf("could not read authenticated message history: HTTP %d", status)
+		case err != nil && status == http.StatusOK:
+			return errors.New("could not read authenticated message history: invalid response body")
+		case err != nil:
+			return errors.New("could not read authenticated message history: request did not complete")
+		}
+		for _, message := range page.Data {
+			id := message.ID
+			if id == "" {
+				id = message.Info.ID
+			}
+			if id == "" {
+				id = message.Message.ID
+			}
+			if !expected[id] {
+				return errors.New("message history has an unexpected or duplicate ID")
+			}
+			delete(expected, id)
+		}
+		cursor = page.Cursor.Next
+		if cursor == "" && len(expected) == 0 {
+			return nil
+		}
+		if cursor == "" || seen[cursor] {
+			break
+		}
+		seen[cursor] = true
+	}
+	return errors.New("message history does not match the verified SQLite backup")
 }
