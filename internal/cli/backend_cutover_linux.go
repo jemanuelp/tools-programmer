@@ -2,14 +2,18 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 const (
@@ -32,6 +36,117 @@ type backendResult struct {
 	RolledBack bool   `json:"rolled_back"`
 }
 
+func installBackend(ctx context.Context, home, binary string, p backendPreview, session backendSession, rt backendRuntime) (r backendResult, err error) {
+	unit, drop, state := p.Destinations[0], p.Destinations[1], p.Destinations[2]
+	envFile := filepath.Join(state, "backend.env")
+	dataHome := filepath.Dir(filepath.Dir(p.Database))
+	// Restrict interpolated path characters to avoid systemd specifier, shell,
+	// environment or escaping semantics in generated unit directives.
+	for _, path := range []string{home, binary, dataHome, envFile} {
+		if !filepath.IsAbs(path) || strings.ContainsAny(path, " \\\"'$%;\x00\r\n\t") {
+			return r, errors.New("unsupported path in systemd unit")
+		}
+	}
+	token := make([]byte, 32)
+	if _, err := rand.Read(token); err != nil {
+		return r, err
+	}
+	password := hex.EncodeToString(token)
+	contents := []string{
+		fmt.Sprintf("[Unit]\nDescription=Stable local OpenCode backend\n\n[Service]\nType=exec\nWorkingDirectory=%s\nEnvironment=XDG_DATA_HOME=%s\nEnvironmentFile=%s\nExecStart=%s serve --hostname 127.0.0.1 --port 4096\nRestart=on-failure\nRestartSec=3\nUMask=0077\n", home, dataHome, envFile, binary),
+		fmt.Sprintf("[Unit]\nRequires=%s\nAfter=%s\n\n[Service]\nEnvironmentFile=%s\n", backendUnit, backendUnit, envFile),
+		fmt.Sprintf("OPENCODE_SERVER_PASSWORD=%s\nOPENCODE_PASSWORD=%s\nOPENCODE_HOST=http://127.0.0.1:4096\nOPENCODE_SKIP_START=true\n", password, password),
+	}
+	if err := os.Mkdir(state, 0700); err != nil {
+		return r, fmt.Errorf("claim migration state: %w", err)
+	}
+	// Until the manifest is written this invocation has not touched services.
+	// An incomplete staging directory is intentionally left for inspection.
+	names := []string{"unit", "drop", "backend.env"}
+	var fingerprints [3][32]byte
+	for i, name := range names {
+		data := []byte(contents[i])
+		fingerprints[i] = sha256.Sum256(data)
+		if err := writeBackendFile(filepath.Join(state, name), data); err != nil {
+			return r, err
+		}
+	}
+	manifest, err := json.Marshal(fingerprints)
+	if err != nil {
+		return r, err
+	}
+	if err := writeBackendFile(filepath.Join(state, "manifest.json"), manifest); err != nil {
+		return r, err
+	}
+	if err := syncBackendDir(state); err != nil {
+		return r, err
+	}
+	if err := syncBackendDir(filepath.Dir(state)); err != nil {
+		return r, err
+	}
+	defer func() {
+		if err == nil {
+			return
+		}
+		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if rollbackErr := uninstallBackend(recovery, p, rt); rollbackErr != nil {
+			err = fmt.Errorf("%w; automatic recovery stopped: %v", err, rollbackErr)
+			return
+		}
+		r.RolledBack = true
+	}()
+	if err = rt.control(ctx, "stop", frontendUnit); err != nil {
+		return r, err
+	}
+	if err = rt.quiescent(ctx); err != nil {
+		return r, err
+	}
+	backupDir, err := os.MkdirTemp(p.backupWriteRoot(home), "opencode-cutover-backup.")
+	if err != nil {
+		return r, err
+	}
+	backup := filepath.Join(backupDir, "opencode.db")
+	ids, err := backupBackendHistory(ctx, p.Database, backup, session)
+	if err != nil {
+		return r, fmt.Errorf("backup or history validation failed: %w", err)
+	}
+	r.Backup, err = p.visibleBackupPath(backup)
+	if err != nil {
+		return r, err
+	}
+	if rt.afterBackup != nil {
+		if err = rt.afterBackup(ctx); err != nil {
+			return r, err
+		}
+	}
+	if err = publishBackendFile(filepath.Join(state, "unit"), unit); err != nil {
+		return r, err
+	}
+	if err = rt.control(ctx, "daemon-reload"); err != nil {
+		return r, err
+	}
+	if err = rt.control(ctx, "start", backendUnit); err != nil {
+		return r, err
+	}
+	if err = rt.verify(ctx, password, session, ids); err != nil {
+		return r, err
+	}
+	if err = publishBackendFile(filepath.Join(state, "drop"), drop); err != nil {
+		return r, err
+	}
+	if err = rt.control(ctx, "daemon-reload"); err != nil {
+		return r, err
+	}
+	if err = rt.control(ctx, "start", frontendUnit); err != nil {
+		return r, err
+	}
+	if err = rt.connected(ctx); err != nil {
+		return r, err
+	}
+	r.Installed = true
+	return r, nil
+}
 func uninstallBackend(ctx context.Context, p backendPreview, rt backendRuntime) error {
 	unit, drop, state := p.Destinations[0], p.Destinations[1], p.Destinations[2]
 	info, err := os.Lstat(state)
