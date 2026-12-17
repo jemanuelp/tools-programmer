@@ -15,4 +15,4 @@ export interface TrackingContext {
   diagnostics?: import("./diagnostics.mjs").IntegrationDiagnostics;
 }
 export function unavailableContext(): TrackingContext;
-export function createContextLookup(binary: string, database: string, directory: string): (runtime: string, session: string) => Promise<TrackingContext>;
+export function createContextLookup(binary: string, database: string, directory: string): (runtime: string, session: string, signal?: AbortSignal) => Promise<TrackingContext>;
