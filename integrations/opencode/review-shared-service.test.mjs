@@ -9,6 +9,7 @@ import { promisify } from "node:util"
 import { setTimeout } from "node:timers/promises"
 import test from "node:test"
 import { startSharedReviewService } from "./review-shared-service.mjs"
+import { callReviewMCP } from "./review-chat-mcp.mjs"
 
 const exec = promisify(execFile)
 const origin = "https://review.example.test"
@@ -65,7 +66,14 @@ test("a signed browser approval dispatches a synthetic subprocess and returns st
   })
   t.after(() => service.close())
   assert.equal((await lstat(socketPath)).mode & 0o777, 0o600)
-  const [code, pending] = await post(socketPath, "/prepare", { session, pr: 74 })
+  const executable = process.env.TOOLS_PROGRAMMER_TEST_BINARY
+  const prepare = () => executable
+    ? callReviewMCP(executable, socketPath, session, "review_prepare", { pr: 74 }, 5000).then(reply => [200, reply])
+    : post(socketPath, "/prepare", { session, pr: 74 })
+  const status = id => executable
+    ? callReviewMCP(executable, socketPath, id, "review_status", {}, 5000).then(reply => [200, reply])
+    : post(socketPath, "/status", { session: id })
+  const [code, pending] = await prepare()
   assert.equal(code, 200)
   assert.equal(pending.status, "awaiting_approval")
   assert.equal((await post(socketPath, "/approve", { session, pr: 74 }))[0], 404)
@@ -83,12 +91,12 @@ test("a signed browser approval dispatches a synthetic subprocess and returns st
   assert.equal((await authorize()).status, 404)
   let outcome
   for (let i = 0; i < 80; i++) {
-    ;[, outcome] = await post(socketPath, "/status", { session })
+    ;[, outcome] = await status(session)
     if (outcome.status !== "running") break
     await setTimeout(25)
   }
   assert.deepEqual(outcome, { status: "launched", selected: [reviewer], launched: [reviewer] })
-  assert.deepEqual(await post(socketPath, "/status", { session: "ses_other" }), [200, { status: "idle" }])
+  assert.deepEqual(await status("ses_other"), [200, { status: "idle" }])
   assert.equal(calls.length, 3)
   assert.equal(calls[0].input.agent, reviewer)
   assert.match(calls[1].input.text, new RegExp(pair.candidate))
