@@ -1,0 +1,23 @@
+{
+  "socketPath": "/run/tools-review/chat.sock",
+  "socketMode": 432,
+  "port": 43174,
+  "origin": "https://review.example.test",
+  "issuer": "https://team.cloudflareaccess.com",
+  "audience": "REPLACE_WITH_ACCESS_AUDIENCE",
+  "email": "operator@example.test",
+  "chat": {
+    "origin": "http://127.0.0.1:4096",
+    "directory": "/home/desktop/projects/example",
+    "username": "opencode"
+  },
+  "project": "example",
+  "repository": "owner/example",
+  "checkout": "/var/lib/tools-review/checkout",
+  "database": "/var/lib/tools-review/history.db",
+  "tempBase": "/var/lib/tools-review/worker-tmp",
+  "executable": "/opt/tools-review/bin/tools-programmer",
+  "opencode": "/opt/tools-review/bin/opencode",
+  "path": "/opt/tools-review/bin:/usr/bin:/bin",
+  "model": "opencode-go/kimi-k3.1-pro"
+}
