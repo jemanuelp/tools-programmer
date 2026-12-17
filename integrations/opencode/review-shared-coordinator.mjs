@@ -129,15 +129,20 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
       if (shutdown) return shutdown
       stopping = true
       for (const [id, grant] of grants) closeGrant(id, grant, { status: "cancelled" })
+      const admitted = [...jobs]
       shutdown = (async () => {
-        if (await settlesWithin([...jobs].map(job => job.done), drainMs)) return
-        const pending = [...jobs]
-        for (const job of pending) {
-          finish(job.grant, { status: "unverified" })
-          job.controller.abort()
+        if (!(await settlesWithin(admitted.map(job => job.done), drainMs))) {
+          const pending = [...jobs]
+          for (const job of pending) {
+            finish(job.grant, { status: "unverified" })
+            job.controller.abort()
+          }
+          const settled = await settlesWithin(pending.flatMap(job => [job.done, closeExecutor(job)]), cancelMs)
+          if (!settled) throw new Error("Review dispatch did not stop within the shutdown budget")
         }
-        const settled = await settlesWithin(pending.flatMap(job => [job.done, closeExecutor(job)]), cancelMs)
-        if (!settled) throw new Error("Review dispatch did not stop within the shutdown budget")
+        // A settled job may have recorded uncertainty because cleanup failed.
+        // Retain the original cleanup promises so shutdown also reports that failure.
+        await Promise.all(admitted.map(job => job.cleanup))
       })()
       return shutdown
     },
