@@ -70,6 +70,50 @@ test("shutdown cancels an active executor and restart exposes uncertainty withou
   await assert.rejects(f.chat.prepare(74, session), /unavailable/)
 })
 
+for (const mode of ["drain", "cancel"]) {
+  test(`shutdown propagates cleanup failure during ${mode} without replay`, async () => {
+    const entries = new Map()
+    const journal = { read: key => entries.get(key) ?? null, write: (key, value) => entries.set(key, value),
+      clear: key => entries.delete(key) }
+    let opened = 0, cleaned = 0, started, complete
+    const entered = new Promise(resolve => { started = resolve })
+    const failedCleanup = new Error("Fixture cleanup failed")
+    const f = fixture({ journal, drainMs: mode === "drain" ? 1000 : 0,
+      openExecutor: async ({ signal }) => {
+        opened++
+        return {
+          parentID: "ses_isolated", onReviewer() {},
+          async post(path, body) {
+            if (path === "/api/session") return { data: { id: "ses_child", parentID: body.parentID, agent: body.agent } }
+            return new Promise((resolve, reject) => {
+              complete = resolve
+              signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+              started()
+            })
+          },
+          close() { cleaned++; throw failedCleanup },
+        }
+      },
+    })
+    const pending = await f.chat.prepare(74, session)
+    const id = new URL(pending.url).pathname.split("/").at(-1)
+    await f.approval.decide(id, human, "approve")
+    await entered
+    const stopping = f.close()
+    if (mode === "drain") complete()
+    await assert.rejects(stopping, error => error === failedCleanup)
+    assert.equal(f.close(), stopping)
+    assert.equal(opened, 1)
+    assert.equal(cleaned, 1)
+    assert.deepEqual(f.chat.status(session), { status: "unverified" })
+    const restarted = fixture({ journal })
+    assert.deepEqual(restarted.chat.status(session), { status: "unverified" })
+    await assert.rejects(restarted.approval.decide(id, human, "approve"), /unavailable/)
+    await restarted.close()
+    assert.deepEqual(restarted.calls, [])
+  })
+}
+
 test("failed durable claim never opens the executor", async () => {
   const f = fixture({ journal: { read: () => null, write() { throw Error("private storage unavailable") } } })
   const pending = await f.chat.prepare(74, session)
