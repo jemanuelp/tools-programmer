@@ -107,16 +107,21 @@ Run explicitly as root (Python 3 and systemd required):
 
 ```sh
 /usr/bin/python3 -I /root/review-bundle/integrations/opencode/deploy/install_tools_review.py \
+  --client-user desktop-account \
   --config /root/review-input/service.json \
   --chat-password-file /root/review-input/chat-password \
   --model-key-file /root/review-input/model-key
 ```
 
 The installer provisions the dedicated account, fixed-path runtime, protected
-configuration and credentials, then enables and starts the unit. Success
-requires an active service and a responding Unix socket. It does not configure
-OpenCode, enroll desktop users in the socket group, or provision an optional
-GitHub credential. Identical files are accepted on reentry. A conflict is not
+configuration and credentials, then enables and starts the unit. The explicit
+`--client-user` authorizes that existing account for socket-only access.
+Success requires an active service and a responding socket as that account,
+which must not be able to read the service configuration or credential files.
+An already-running OpenCode process needs a fresh process with updated group
+membership; provisioning does not restart it or change its configuration.
+It does not provision an optional GitHub credential. Identical files are
+accepted on reentry. A conflict is not
 an upgrade: inspect it and use a separately authorized maintenance procedure
 instead of overwriting it. If a step fails, installed files may remain; the
 installer does not delete accounts or unrelated state.
@@ -137,12 +142,11 @@ It verifies the named unit, service identity, and enabled/active state.
 That check is not proof of socket readiness or external authorization.
 Do not run it as part of an isolated fixture test or baseline sync.
 
-- **Socket permissions:** Do not grant the desktop account membership in a
-  group that can read service configuration or credentials. The pilot assigned
-  a group restricted to the desktop account to the runtime directory (`0750`) and socket
-  (`0660`) after the socket was created, without changing the service's
-  primary group. Recheck both paths after restarting the review service and
-  verify access from the identity of the already-running OpenCode process.
+- **Socket permissions:** `tools-review-clients` grants access to the
+  `0750` runtime directory and `0660` socket across restarts. The service's
+  separate `tools-review-config` group reads `service.json`; do not enroll
+  chat clients in it. Credential sources and worker state stay private.
+  After reboot, verify socket access from the actual OpenCode identity.
 - **systemd credentials:** A supervisor-managed credential can be readable to
   the service without matching its effective group. The tested layout used
   `root:root`, a `0550` directory mounted read-only, and `0440` credential

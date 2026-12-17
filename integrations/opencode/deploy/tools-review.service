@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 User=tools-review
 Group=tools-review-clients
+SupplementaryGroups=tools-review-config
 ExecStart=/opt/tools-review/bin/node /opt/tools-review/integrations/opencode/review-service-main.mjs /etc/tools-review/service.json
 LoadCredential=chat-password:/etc/tools-review/credentials/chat-password
 LoadCredential=model-key:/etc/tools-review/credentials/model-key
