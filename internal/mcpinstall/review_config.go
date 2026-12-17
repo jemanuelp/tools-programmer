@@ -56,16 +56,18 @@ func sharedReviewConfig(source []byte, pkg, socket, executable string) ([]byte, 
 	if err != nil {
 		return nil, err
 	}
-	for _, member := range doc.Value.(*hujson.Object).Members {
+	members := doc.Value.(*hujson.Object).Members
+	options := map[string]any{"socketPath": socket, "executable": executable}
+	entry := map[string]any{"package": pkg, "options": options}
+	encoded, _ := json.Marshal(entry)
+	for _, member := range members {
 		if member.Name.Value.(hujson.Literal).String() != "plugins" {
 			continue
 		}
 		array, ok := member.Value.Value.(*hujson.Array)
 		if !ok {
-			break
+			return nil, core.Fail("config_invalid", "existing V2 plugins value must be an array")
 		}
-		options := map[string]any{"socketPath": socket, "executable": executable}
-		entry := map[string]any{"package": pkg, "options": options}
 		matches := 0
 		for _, elem := range array.Elements {
 			elem = elem.Clone()
@@ -91,7 +93,6 @@ func sharedReviewConfig(source []byte, pkg, socket, executable string) ([]byte, 
 		if n := len(array.Elements); n > 0 {
 			at, prefix = array.Elements[n-1].EndOffset, ","
 		}
-		encoded, _ := json.Marshal(entry)
 		out := append([]byte{}, source[:at]...)
 		out = append(out, prefix+"\n    "...)
 		out = append(out, encoded...)
@@ -101,5 +102,18 @@ func sharedReviewConfig(source []byte, pkg, socket, executable string) ([]byte, 
 		}
 		return out, nil
 	}
-	return nil, core.Fail("config_invalid", "expected an existing V2 plugins array")
+	// Insert before suffix trivia so existing comments and trailing commas survive.
+	at, prefix := doc.StartOffset+1, ""
+	if n := len(members); n > 0 {
+		at, prefix = members[n-1].Value.EndOffset, ","
+	}
+	out := append([]byte{}, source[:at]...)
+	out = append(out, prefix+"\n  \"plugins\": ["...)
+	out = append(out, encoded...)
+	out = append(out, ']')
+	out = append(out, source[at:]...)
+	if _, err := parseConfig(out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

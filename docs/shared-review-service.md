@@ -79,6 +79,8 @@ writes a private candidate with the current CLI's absolute executable path;
 use a retained binary, not `go run`. It does not edit `INPUT`, stage the
 plugin package, or start the review service. Treat the output as sensitive
 because it retains the input settings.
+If `plugins` is absent, the candidate adds an array. An existing non-array
+value or conflicting entry is refused rather than replaced.
 
 Use `tools-programmer integration stage-review-plugin DIRECTORY` first to
 unpack the embedded selector into an existing private (`0700`) directory.
