@@ -3,6 +3,7 @@ import json
 import pathlib
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = pathlib.Path(__file__).parent
 SPEC = importlib.util.spec_from_file_location("installer", HERE / "install_tools_review.py")
@@ -11,6 +12,20 @@ SPEC.loader.exec_module(INSTALLER)
 
 
 class InstallerTests(unittest.TestCase):
+    def test_readiness_checks_the_explicit_unprivileged_client(self):
+        with patch.object(INSTALLER, "run") as run:
+            INSTALLER.wait_ready("desktop-fixture")
+        probe = run.call_args_list[0].args
+        self.assertEqual(probe[:4], ("runuser", "-u", "desktop-fixture", "--"))
+        self.assertEqual(probe[-1], "/run/tools-review/chat.sock")
+        self.assertEqual(run.call_args_list[1].args, ("systemctl", "is-active", "--quiet", INSTALLER.UNIT.name))
+
+    def test_service_configuration_group_is_not_the_socket_group(self):
+        unit = (HERE / "tools-review.service").read_text()
+        self.assertIn(f"\nGroup={INSTALLER.GROUP}\n", unit)
+        self.assertIn(f"\nSupplementaryGroups={INSTALLER.CONFIG_GROUP}\n", unit)
+        self.assertNotEqual(INSTALLER.CONFIG_GROUP, INSTALLER.GROUP)
+
     def test_rejects_executable_override(self):
         config = json.loads((HERE / "service.example.json").read_text())
         config["executable"] = "/tmp/caller-program"

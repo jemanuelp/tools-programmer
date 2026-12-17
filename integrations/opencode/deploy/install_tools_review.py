@@ -7,16 +7,15 @@ import os
 from pathlib import Path
 import pwd
 import re
-import socket
 import stat
 import subprocess
 import sys
 import tempfile
-import time
 from urllib.parse import urlsplit
 
 USER = "tools-review"
 GROUP = "tools-review-clients"
+CONFIG_GROUP = "tools-review-config"
 PREFIX = Path("/opt/tools-review")
 ETC = Path("/etc/tools-review")
 UNIT = Path("/etc/systemd/system/tools-review.service")
@@ -138,22 +137,38 @@ def lookup(lookup_fn, key):
         return None
 
 
-def wait_ready():
-    for _ in range(80):
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.settimeout(0.25)
-                client.connect(FIXED["socketPath"])
-            run("systemctl", "is-active", "--quiet", UNIT.name)
-            return
-        except OSError:
-            time.sleep(0.25)
-    raise InstallError("Unit was enabled but the control socket did not become ready")
+CLIENT_PROBE = """
+import os, socket, sys, time
+for path in ("/etc/tools-review/service.json", "/etc/tools-review/credentials/chat-password",
+             "/etc/tools-review/credentials/model-key"):
+    if os.access(path, os.R_OK):
+        sys.exit(1)
+for _ in range(80):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.25)
+            sock.connect(sys.argv[1])
+        sys.exit(0)
+    except OSError:
+        time.sleep(0.25)
+sys.exit(1)
+"""
+
+
+def wait_ready(client):
+    try:
+        run("runuser", "-u", client, "--", "/usr/bin/python3", "-I", "-c", CLIENT_PROBE, FIXED["socketPath"])
+    except InstallError:
+        raise InstallError("Could not verify socket-only access as the selected OpenCode account") from None
+    run("systemctl", "is-active", "--quiet", UNIT.name)
 
 
 def install(args):
     if os.geteuid() != 0:
         raise InstallError("Explicit root invocation is required")
+    client = lookup(pwd.getpwnam, args.client_user)
+    if not client or client.pw_uid == 0 or client.pw_name == USER:
+        raise InstallError("Select an existing non-root OpenCode account distinct from the service")
     integrations = Path(__file__).absolute().parent.parent
     bundle = integrations.parent.parent
     trusted_directory(integrations)
@@ -185,20 +200,28 @@ def install(args):
     guard = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     try:
         group = lookup(grp.getgrnam, GROUP)
+        config_group = lookup(grp.getgrnam, CONFIG_GROUP)
         user = lookup(pwd.getpwnam, USER)
-        if user and (not group or user.pw_uid == 0 or user.pw_gid != group.gr_gid or
+        if user and (not group or user.pw_uid in (0, client.pw_uid) or user.pw_gid != group.gr_gid or
                      user.pw_shell != "/usr/sbin/nologin" or user.pw_dir != "/var/lib/tools-review"):
             raise InstallError("Existing service account does not match the expected identity")
+        client_groups = os.getgrouplist(client.pw_name, client.pw_gid)
+        if config_group and (config_group.gr_gid == 0 or config_group.gr_gid in client_groups or
+                             (group and config_group.gr_gid == group.gr_gid)):
+            raise InstallError("The selected OpenCode account must not share the service configuration group")
         existing_dirs = {path for path, mode in directories.items() if exact_directory(path, mode)}
         existing_files = set()
         for path, (content, mode, service_group) in targets.items():
-            if check_target(path, content, mode, 0, group.gr_gid if group and service_group else 0):
-                if service_group and not group:
-                    raise InstallError("Service configuration exists without the expected service group")
+            if check_target(path, content, mode, 0, config_group.gr_gid if config_group and service_group else 0):
+                if service_group and not config_group:
+                    raise InstallError("Service configuration exists without the expected private group")
                 existing_files.add(path)
         if not group:
             run("groupadd", "--system", GROUP)
             group = grp.getgrnam(GROUP)
+        if not config_group:
+            run("groupadd", "--system", CONFIG_GROUP)
+            config_group = grp.getgrnam(CONFIG_GROUP)
         if not user:
             run("useradd", "--system", "--gid", GROUP, "--home-dir", "/var/lib/tools-review",
                 "--shell", "/usr/sbin/nologin", USER)
@@ -214,7 +237,7 @@ def install(args):
                 with os.fdopen(fd, "wb") as stream:
                     stream.write(content)
                     stream.flush()
-                    os.fchown(stream.fileno(), 0, group.gr_gid if service_group else 0)
+                    os.fchown(stream.fileno(), 0, config_group.gr_gid if service_group else 0)
                     os.fchmod(stream.fileno(), mode)
                     os.fsync(stream.fileno())
                 os.link(temporary, path)
@@ -222,7 +245,9 @@ def install(args):
                 os.unlink(temporary)
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", "--now", UNIT.name)
-        wait_ready()
+        if group.gr_gid not in client_groups:
+            run("usermod", "--append", "--groups", GROUP, "--", client.pw_name)
+        wait_ready(client.pw_name)
     finally:
         os.close(guard)
         LOCK.unlink()
@@ -232,6 +257,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("config", "chat-password-file", "model-key-file"):
         parser.add_argument(f"--{flag}", required=True, type=Path)
+    parser.add_argument("--client-user", required=True, help="Authorize this existing OpenCode account for socket access only")
     try:
         install(parser.parse_args())
     except InstallError as error:
@@ -240,7 +266,7 @@ def main():
     except OSError as error:
         print(f"tools-review installer: filesystem or process operation failed (errno {error.errno})", file=sys.stderr)
         return 1
-    print("tools-review.service installed, enabled and active")
+    print("tools-review.service installed, enabled and active; selected client socket access verified")
     return 0
 
 
