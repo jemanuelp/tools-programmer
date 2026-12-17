@@ -13,13 +13,15 @@ const workerEntry = new URL("./review-worker-host.mjs", import.meta.url).href
 // Must run under the separate service account; a fresh HOME and fixed catalog
 // are not an operating-system boundary when the desktop shares this UID.
 export async function openIsolatedReviewExecutor({ context, pair, checkout, database, executable,
-  opencode, repository, model, providers, modelKey, path, reviewers, tempBase = tmpdir() }) {
+  opencode, repository, model, providers, modelKey, path, reviewers, tempBase = tmpdir(),
+  signal = new AbortController().signal }) {
   if (![checkout, database, executable, opencode, tempBase].every(value => typeof value === "string" && isAbsolute(value)) ||
       typeof path !== "string" || !path || !sha.test(pair?.base) || !sha.test(pair?.candidate) || !context?.runID ||
       !Array.isArray(reviewers) || !reviewers.length || new Set(reviewers).size !== reviewers.length ||
       reviewers.some(id => !Object.hasOwn(reviewProfiles, id) || reviewProfiles[id].mode !== "subagent")) {
     throw Error("Invalid isolated review executor configuration")
   }
+  signal.throwIfAborted()
   const root = mkdtempSync(join(tempBase, "tp-review-worker-"))
   const available = new Set(reviewers)
   const bindings = join(root, "bindings"), plugin = join(root, "plugin")
@@ -61,12 +63,12 @@ export async function openIsolatedReviewExecutor({ context, pair, checkout, data
       const agents = (await response.json()).data
       return !spawnError && existsSync(join(bindings, "worker-ready")) && Array.isArray(agents) &&
         agents.some(agent => agent.id === "v1fintech/review" && agent.mode === "primary")
-    }, AbortSignal.timeout(15_000))
+    }, AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
     const api = async (route, body) => {
       if (closed || spawnError) throw Error("Isolated review worker unavailable")
       const result = await fetch(endpoint(route), {
         method: "POST", headers: { ...headers, "Content-Type": "application/json" },
-        redirect: "error", signal: AbortSignal.timeout(5000), body: JSON.stringify(body),
+        redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]), body: JSON.stringify(body),
       })
       if (!result.ok) throw Error("Isolated review worker request failed")
       return result.status === 204 ? {} : result.json()

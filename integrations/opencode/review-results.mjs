@@ -79,7 +79,7 @@ function consolidateCriteria(context, reports, blockMet) {
 
 export async function finishReview({
   context, pair, launched, required, readPair, store, selected,
-  timeoutMs = 120_000, intervalMs = 1000, includeProgress = false, checkFreshnessWhileWaiting = true,
+  timeoutMs = 120_000, intervalMs = 1000, includeProgress = false, checkFreshnessWhileWaiting = true, signal,
 }) {
   if (!context.runID || !launched.length || !Number.isFinite(timeoutMs) || timeoutMs < 0 ||
       !Number.isFinite(intervalMs) || intervalMs <= 0) throw new Error("Invalid review wait")
@@ -94,11 +94,12 @@ export async function finishReview({
   }
   let matches, state = "current"
   for (;;) {
+    signal?.throwIfAborted()
     matches = listForRun(await store.list(), context, pair, reviewers)
     if (checkFreshnessWhileWaiting) state = await freshness()
     const remaining = deadline - Date.now()
     if (state !== "current" || reviewers.every(id => matches.has(id)) || remaining <= 0) break
-    await sleep(Math.min(intervalMs, remaining))
+    await sleep(Math.min(intervalMs, remaining), undefined, { signal })
   }
   const missing = expected.filter(id => !matches.has(id))
   const ambiguous = reviewers.filter(id => (matches.get(id)?.length ?? 0) > 1)
@@ -111,6 +112,7 @@ export async function finishReview({
     criteria_revision: context.criteria_revision, effective_base_sha: pair.base, candidate_sha: pair.candidate,
     criteria: coverage,
   }
+  signal?.throwIfAborted()
   const stored = await store.save(payload)
   if (!Number.isSafeInteger(stored?.id) || stored.id < 1 || !isDeepStrictEqual(stored.report, payload) ||
       !(await store.list()).some(row => row.id === stored.id && isDeepStrictEqual(row.report, payload))) {

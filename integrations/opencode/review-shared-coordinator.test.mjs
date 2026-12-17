@@ -8,7 +8,7 @@ const session = "ses_fixture"
 const fit = "v1fintech/issue-fit"
 const human = "owner@example.test"
 const url = "https://approval.example.test"
-function fixture() {
+function fixture(options = {}) {
   let live = original
   const calls = []
   const coordinator = createSharedReviewCoordinator({
@@ -29,9 +29,106 @@ function fixture() {
       },
       onReviewer() {}, close() { calls.push(["closed"]) },
     }),
+    ...options,
   })
   return { ...coordinator, calls, drift: () => { live = { ...original, candidate: "c".repeat(40) } } }
 }
+
+test("shutdown cancels an active executor and restart exposes uncertainty without replay", async () => {
+  const entries = new Map()
+  const journal = { read: key => entries.get(key) ?? null, write: (key, value) => entries.set(key, value),
+    clear: key => entries.delete(key) }
+  let opened = 0, closed = 0, started
+  const entered = new Promise(resolve => { started = resolve })
+  const f = fixture({ journal, drainMs: 0, openExecutor: async ({ signal }) => {
+    opened++
+    return {
+      parentID: "ses_isolated", onReviewer() {},
+      post() {
+        started()
+        return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }))
+      },
+      close() { closed++ },
+    }
+  } })
+  const pending = await f.chat.prepare(74, session)
+  const id = new URL(pending.url).pathname.split("/").at(-1)
+  await f.approval.decide(id, human, "approve")
+  await entered
+  assert.deepEqual(entries.get(session), { status: "running" })
+  const restarted = fixture({ journal })
+  assert.deepEqual(restarted.chat.status(session), { status: "unverified" })
+  assert.equal(restarted.chat.status("ses_unrelated"), null)
+  assert.deepEqual(restarted.calls, [])
+  await assert.rejects(restarted.approval.decide(id, human, "approve"), /unavailable/)
+  const closing = f.close()
+  assert.equal(f.close(), closing)
+  await closing
+  assert.equal(opened, 1)
+  assert.equal(closed, 1)
+  assert.deepEqual(f.chat.status(session), { status: "unverified" })
+  await assert.rejects(f.chat.prepare(74, session), /unavailable/)
+})
+
+test("failed durable claim never opens the executor", async () => {
+  const f = fixture({ journal: { read: () => null, write() { throw Error("private storage unavailable") } } })
+  const pending = await f.chat.prepare(74, session)
+  const id = new URL(pending.url).pathname.split("/").at(-1)
+  await assert.rejects(f.approval.decide(id, human, "approve"), /unavailable/)
+  assert.deepEqual(f.calls, [])
+})
+
+test("an uncertain dispatch stays visible after restart when the result is unavailable", async () => {
+  const entries = new Map()
+  const journal = { read: key => entries.get(key) ?? null, write: (key, value) => entries.set(key, value),
+    clear: key => entries.delete(key) }
+  const f = fixture({
+    journal,
+    openExecutor: async () => ({
+      parentID: "ses_isolated", onReviewer() {}, close() {},
+      async post(path, body) {
+        if (path === "/api/session") return { data: { id: "ses_child", parentID: body.parentID, agent: body.agent } }
+        throw Error("Prompt response lost")
+      },
+      storeFor: () => ({ async list() { throw Error("Report storage unavailable") } }),
+    }),
+  })
+  const pending = await f.chat.prepare(74, session)
+  const id = new URL(pending.url).pathname.split("/").at(-1)
+  await f.approval.decide(id, human, "approve")
+  await setImmediate()
+  await f.close()
+  const status = f.chat.status(session)
+  assert.equal(status.dispatchFailure.stage, "submit_prompt")
+  assert.equal(status.reportUnavailable, true)
+  const restarted = fixture({ journal })
+  assert.deepEqual(restarted.chat.status(session), { status: "unverified" })
+  assert.deepEqual(restarted.calls, [])
+  await restarted.close()
+})
+
+test("shutdown closes approval admission before a queued dispatch opens its executor", async () => {
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  let pairReads = 0
+  const f = fixture({ resolve: async pr => ({
+    context: { project: "fixture", issue: "owner/repo#1", pr, criteria: [{ id: "C1" }] },
+    readPair: async () => {
+      if (++pairReads > 1) await held
+      return original
+    },
+    readPaths: () => ["README.md"], checkCheckout: () => true,
+  }) })
+  const pending = await f.chat.prepare(74, session)
+  const id = new URL(pending.url).pathname.split("/").at(-1)
+  await f.approval.decide(id, human, "approve")
+  const closing = f.close()
+  await assert.rejects(f.approval.decide(id, human, "approve"), /unavailable/)
+  release()
+  await closing
+  assert.deepEqual(f.calls, [])
+  assert.deepEqual(f.chat.status(session), { status: "cancelled" })
+})
 
 test("only the authenticated approval dispatches the exact selection from an isolated parent", async () => {
   const f = fixture()
