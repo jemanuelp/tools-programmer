@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url"
 import { createGitHubChatResolver } from "./review-chat-resolver.mjs"
 import { createNativeReviewSelector } from "./review-native-selector.mjs"
 import { startConfiguredReviewService } from "./review-service-runtime.mjs"
+import { createReviewDispatchJournal } from "./review-dispatch-journal.mjs"
 
 export function allowsSystemdCredentialMode(directory, directoryStat, fileStat, mountInfo) {
   if (!/^\/run\/credentials\/[A-Za-z0-9_.@-]+\.service$/.test(directory) ||
@@ -55,7 +56,7 @@ export async function runSharedReviewService(config, credentialsDirectory) {
     throw new Error("Review worker state directory is not private")
   }
   return startConfiguredReviewService({
-    ...config, modelKey,
+    ...config, modelKey, journal: createReviewDispatchJournal(tempBase),
     resolve: createGitHubChatResolver({ checkout, project, repository, token: githubToken }),
     select: createNativeReviewSelector({ origin: chat?.origin, directory: chat?.directory, username: chat?.username, password }),
   })

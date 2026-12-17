@@ -149,6 +149,12 @@ Do not run it as part of an isolated fixture test or baseline sync.
   separate `tools-review-config` group reads `service.json`; do not enroll
   chat clients in it. Credential sources and worker state stay private.
   After reboot, verify socket access from the actual OpenCode identity.
+- **Interrupted work:** Shutdown closes approval admission, gives active
+  dispatch a short drain window, and cancels work that does not settle.
+  A private marker is written before dispatch. After restart, the originating
+  session sees `unverified` for interrupted or uncertain dispatch rather than
+  `idle`. Approval links are not restored, and nothing is replayed. Completed
+  report storage is separate from these markers.
 - **systemd credentials:** A supervisor-managed credential can be readable to
   the service without matching its effective group. The tested layout used
   `root:root`, a `0550` directory mounted read-only, and `0440` credential
