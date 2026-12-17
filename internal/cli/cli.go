@@ -30,6 +30,9 @@ activity record normalized local runtime event on stdin (no raw payloads)
 
 skill sync      opencode (install/update bundled skill; no database or gh)
 integration sync opencode (publish owned plugin bundle and JSONC entry; no dependencies or state)
+integration prepare-review INPUT OUTPUT PLUGIN_DIR SOCKET (write a separate V2 config candidate)
+integration stage-review-plugin DIRECTORY (stage the embedded selector in an existing private directory)
+integration start-review-service (enable and start the provisioned system unit)
 integration info (read embedded capability/build/bundle identity; no installation or database)
 sync            opencode|opencode-v2 [--opencode-bin ABSOLUTE_PATH]
                 (bounded installed-host preflight, then skill/integration/MCP setup; V2 bundle pending #61)
@@ -143,6 +146,56 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 		}
 		result, err := runBackend(ctx, command, remaining[2:], in, stderr)
 		return emit(result, err)
+	}
+	if command == "integration stage-review-plugin" {
+		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
+			fmt.Fprintln(out, "integration stage-review-plugin DIRECTORY")
+			return 0
+		}
+		if len(remaining) != 3 {
+			return emit(nil, core.Fail("invalid_input", "expected integration stage-review-plugin DIRECTORY"))
+		}
+		pkg, err := mcpinstall.StageSharedReviewPlugin(remaining[2])
+		if err != nil {
+			return emit(nil, err)
+		}
+		return emit(map[string]string{"plugin": pkg}, nil)
+	}
+	if command == "integration start-review-service" {
+		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
+			fmt.Fprintln(out, "integration start-review-service (enable and start the provisioned system unit)")
+			return 0
+		}
+		if len(remaining) != 2 {
+			return emit(nil, core.Fail("invalid_input", "integration start-review-service takes no arguments"))
+		}
+		if err := mcpinstall.StartSharedReviewService(ctx); err != nil {
+			return emit(nil, err)
+		}
+		return emit(map[string]string{"service": "tools-review.service", "state": "enabled and active"}, nil)
+	}
+	if command == "mcp chat-review" {
+		resultOut = stderr
+		if len(remaining) != 4 {
+			return emit(nil, core.Fail("invalid_input", "expected mcp chat-review SOCKET SESSION"))
+		}
+		if err := mcpserver.ServeChatReview(ctx, in, protocolWriter{out}, remaining[2], remaining[3]); err != nil && ctx.Err() == nil {
+			return emit(nil, core.Fail("review_unavailable", "local review MCP unavailable"))
+		}
+		return 0
+	}
+	if command == "integration prepare-review" {
+		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
+			fmt.Fprintln(out, "integration prepare-review INPUT OUTPUT PLUGIN_DIR SOCKET")
+			return 0
+		}
+		if len(remaining) != 6 {
+			return emit(nil, core.Fail("invalid_input", "expected integration prepare-review INPUT OUTPUT PLUGIN_DIR SOCKET"))
+		}
+		if err := mcpinstall.PrepareSharedReviewConfig(remaining[2], remaining[3], remaining[4], remaining[5]); err != nil {
+			return emit(nil, err)
+		}
+		return emit(map[string]string{"candidate": remaining[3]}, nil)
 	}
 	if command == "agents install" {
 		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {

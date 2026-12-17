@@ -1,0 +1,226 @@
+import { randomUUID } from "node:crypto"
+import { createOpenCodeReviewDispatcher, reviewPlan } from "./review-dispatch.mjs"
+import { finishReview } from "./review-results.mjs"
+
+const samePair = (a, b) => a?.base === b?.base && a?.candidate === b?.candidate
+const active = state => ["selecting", "awaiting_approval", "running"].includes(state)
+
+// These adapters belong to the trusted host, never the model-facing tool input.
+// openExecutor must return an independently isolated host, not the chat session.
+export function createSharedReviewCoordinator({ origin, principal, resolve, select, openExecutor,
+  ttlMs = 120_000, now = Date.now, journal, drainMs = 2000, cancelMs = 6000 }) {
+  if (new URL(origin).protocol !== "https:" || typeof principal !== "string" || !principal ||
+      !Number.isSafeInteger(ttlMs) || ttlMs < 1 ||
+      ![drainMs, cancelMs].every(ms => Number.isSafeInteger(ms) && ms >= 0) ||
+      ![resolve, select, openExecutor, now].every(value => typeof value === "function")) {
+    throw new Error("Invalid shared review host configuration")
+  }
+  const sessions = new Map()
+  const grants = new Map()
+  const jobs = new Set()
+  let stopping = false, shutdown
+  const unavailable = () => new Error("Shared review service is unavailable")
+  function closeGrant(id, grant, value) {
+    grants.delete(id)
+    grant.entry.value = value
+  }
+  function expire() {
+    for (const [id, grant] of grants) {
+      if (now() >= grant.deadline) closeGrant(id, grant, { status: "expired" })
+    }
+  }
+  function lookup(id, caller) {
+    expire()
+    return !stopping && caller === principal ? grants.get(id) : undefined
+  }
+
+  function closeExecutor(job) {
+    if (!job.executor) return
+    return job.cleanup ??= Promise.resolve().then(() => job.executor.close())
+  }
+
+  async function dispatch(grant, job) {
+    const { input, resolved, plan } = grant
+    const { signal } = job.controller
+    const guarded = fn => async (...args) => {
+      signal.throwIfAborted()
+      const result = await fn(...args)
+      signal.throwIfAborted()
+      return result
+    }
+    const readPair = guarded(resolved.readPair)
+    const readPaths = guarded(resolved.readPaths)
+    const checkCheckout = guarded(resolved.checkCheckout)
+    if (!samePair(await readPair(), plan.pair)) return { status: "stale" }
+    if (!(await checkCheckout(plan.pair.candidate))) return { status: "checkout_mismatch" }
+    signal.throwIfAborted()
+    if (stopping) return { status: "cancelled" }
+    const context = { ...resolved.context, runID: randomUUID() }
+    const executor = await openExecutor({ context, pair: plan.pair, reviewers: [...input.reviewers], signal })
+    job.executor = executor
+    try {
+      signal.throwIfAborted()
+      if (executor?.parentID === input.session || ![executor?.post, executor?.onReviewer, executor?.close].every(fn => typeof fn === "function")) {
+        throw new Error("An isolated reviewer executor is required")
+      }
+      const result = await createOpenCodeReviewDispatcher({
+        post: guarded(executor.post), onReviewer: executor.onReviewer, parentID: executor.parentID,
+        model: executor.model, context, reviewerInstructions: executor.reviewerInstructions,
+        readPair, readPaths, checkCheckout,
+        preserveIncompleteDispatch: true,
+        confirmReviewers: live => samePair(live.pair, plan.pair) ? input.reviewers : null,
+      })()
+      signal.throwIfAborted()
+      const awaiting = [...result.launched]
+      const failure = result.dispatchFailure
+      if (failure?.stage === "submit_prompt" && failure.session) {
+        awaiting.push({ id: failure.reviewer, session: failure.session })
+      }
+      const summary = {
+        status: result.status, selected: input.reviewers,
+        launched: result.launched.map(({ id }) => id),
+        ...(failure ? { dispatchFailure: { reviewer: failure.reviewer, stage: failure.stage } } : {}),
+      }
+      if (!awaiting.length || !executor.storeFor) return summary
+      try {
+        const report = await finishReview({
+          context, pair: plan.pair, launched: awaiting, readPair,
+          required: [...plan.recommended.map(({ id }) => id), ...input.reviewers],
+          selected: input.reviewers, store: executor.storeFor(context, plan.pair),
+          includeProgress: true, checkFreshnessWhileWaiting: false, signal,
+        })
+        return { ...summary, report }
+      } catch {
+        return { ...summary, reportUnavailable: true }
+      }
+    } finally {
+      if (typeof executor?.close === "function") await closeExecutor(job)
+    }
+  }
+
+  function finish(grant, value) {
+    try {
+      // A partial dispatch may have submitted a prompt whose response was
+      // lost; preserve uncertainty even if a partial report was collected.
+      if (value.status === "unverified" || value.dispatchFailure) {
+        journal?.write(grant.input.session, { status: "unverified" })
+      } else journal?.clear(grant.input.session)
+    } catch {
+      // A previously durable running marker is deliberately left uncertain.
+      value = { status: "unverified" }
+    }
+    grant.entry.value = value
+  }
+
+  async function settlesWithin(promises, ms) {
+    let timer
+    try {
+      return await Promise.race([
+        Promise.allSettled(promises).then(() => true),
+        new Promise(resolve => { timer = setTimeout(() => resolve(false), ms) }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  return {
+    close() {
+      if (shutdown) return shutdown
+      stopping = true
+      for (const [id, grant] of grants) closeGrant(id, grant, { status: "cancelled" })
+      const admitted = [...jobs]
+      shutdown = (async () => {
+        if (!(await settlesWithin(admitted.map(job => job.done), drainMs))) {
+          const pending = [...jobs]
+          for (const job of pending) {
+            finish(job.grant, { status: "unverified" })
+            job.controller.abort()
+          }
+          const settled = await settlesWithin(pending.flatMap(job => [job.done, closeExecutor(job)]), cancelMs)
+          if (!settled) throw new Error("Review dispatch did not stop within the shutdown budget")
+        }
+        // A settled job may have recorded uncertainty because cleanup failed.
+        // Retain the original cleanup promises so shutdown also reports that failure.
+        await Promise.all(admitted.map(job => job.cleanup))
+      })()
+      return shutdown
+    },
+    chat: {
+      status(session) {
+        expire()
+        const live = sessions.get(session)?.value
+        if (live) return structuredClone(live)
+        // Approval links are never persisted or reconstructed after restart.
+        return journal?.read(session) ? { status: "unverified" } : null
+      },
+      async prepare(pr, session) {
+        if (stopping) throw unavailable()
+        if (!Number.isSafeInteger(pr) || pr < 1 || typeof session !== "string" || !/^ses_[a-zA-Z0-9]+$/.test(session)) {
+          throw new Error("Expected a PR and a trusted session")
+        }
+        expire()
+        const prior = sessions.get(session)
+        if (prior && active(prior.value.status)) {
+          if (prior.pr === pr && prior.value.status === "awaiting_approval") return structuredClone(prior.value)
+          throw new Error("A review is already pending")
+        }
+        if (!prior && sessions.size >= 256) {
+          const removable = [...sessions].find(([, entry]) => !active(entry.value.status))
+          if (!removable) throw new Error("Review coordinator is busy")
+          sessions.delete(removable[0])
+        }
+        const entry = { pr, value: { status: "selecting" } }
+        sessions.set(session, entry)
+        try {
+          const resolved = await resolve(pr, session)
+          if (resolved?.context?.pr !== pr || !resolved.context.project || !resolved.context.issue ||
+              !Array.isArray(resolved.context.criteria) || !resolved.context.criteria.length ||
+              ![resolved.readPair, resolved.readPaths, resolved.checkCheckout].every(fn => typeof fn === "function")) {
+            throw new Error("Review prerequisites unavailable")
+          }
+          const pair = await resolved.readPair()
+          const plan = reviewPlan(pair, await resolved.readPaths(pair), resolved.context.criteria)
+          if (stopping) throw unavailable()
+          const selected = await select({ ...structuredClone(plan), session, pr })
+          if (stopping) throw unavailable()
+          if (selected === null) {
+            entry.value = { status: "cancelled" }
+            return structuredClone(entry.value)
+          }
+          const eligible = new Set([...plan.recommended, ...plan.optional].map(({ id }) => id))
+          if (!Array.isArray(selected) || !selected.length || new Set(selected).size !== selected.length ||
+              selected.some(id => !eligible.has(id))) throw new Error("Invalid reviewer selection")
+          const id = randomUUID()
+          const input = { session, pr, base: plan.pair.base, head: plan.pair.candidate, reviewers: [...selected] }
+          grants.set(id, { input, resolved, plan, entry, deadline: now() + ttlMs })
+          entry.value = { status: "awaiting_approval", url: new URL(`/approval/${id}`, origin).href }
+          return structuredClone(entry.value)
+        } catch (error) {
+          sessions.delete(session)
+          throw error
+        }
+      },
+    },
+    approval: {
+      view(id, caller) {
+        return structuredClone(lookup(id, caller)?.input ?? null)
+      },
+      async decide(id, caller, action) {
+        const grant = lookup(id, caller)
+        if (!grant) throw new Error("Approval unavailable")
+        if (action === "cancel") return closeGrant(id, grant, { status: "cancelled" })
+        if (action !== "approve") throw new Error("Invalid approval action")
+        journal?.write(grant.input.session, { status: "running" })
+        closeGrant(id, grant, { status: "running" })
+        const job = { grant, controller: new AbortController() }
+        jobs.add(job)
+        // Acknowledge the browser immediately; report collection can take minutes.
+        job.done = dispatch(grant, job).then(
+          result => finish(grant, job.controller.signal.aborted ? { status: "unverified" } : result),
+          () => finish(grant, { status: "unverified" }),
+        ).finally(() => jobs.delete(job))
+      },
+    },
+  }
+}
