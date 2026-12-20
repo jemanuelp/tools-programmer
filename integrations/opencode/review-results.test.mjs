@@ -67,6 +67,43 @@ function memoryStore(rows) {
   }
 }
 
+test("reports a confirmed worker failure without treating a lost status read as failure", async () => {
+  const checked = [], failed = []
+  const summary = await finishReview({
+    context: { ...context, runID: "failure" }, pair,
+    launched: [{ id: fit, session: "ses_failed" }, { id: risk, session: "ses_unknown" }],
+    required: [fit, risk], includeProgress: true, timeoutMs: 0,
+    store: memoryStore([]), readPair: () => pair,
+    hasFailed: child => {
+      checked.push(child)
+      if (child === "ses_unknown") throw Error("fixture read unavailable")
+      return true
+    },
+    onFailed: id => failed.push(id),
+  })
+  assert.deepEqual(checked, ["ses_failed", "ses_unknown"])
+  assert.deepEqual(failed, [fit])
+  assert.equal(summary.complete, false)
+  assert.deepEqual(summary.progress.received, [])
+})
+
+test("rechecks for a report that was saved just before the worker failed", async () => {
+  const store = memoryStore([]), received = [], failed = []
+  const result = await finishReview({
+    context: { ...context, runID: "saved-before-failure" }, pair,
+    launched: [{ id: fit, session: "ses_fixture" }], required: [fit],
+    includeProgress: true, timeoutMs: 0, store, readPair: () => pair,
+    hasFailed: () => {
+      store.save(individual("saved-before-failure", fit))
+      return true
+    },
+    onReceived: id => received.push(id), onFailed: id => failed.push(id),
+  })
+  assert.deepEqual(received, [fit])
+  assert.deepEqual(failed, [])
+  assert.equal(result.complete, true)
+})
+
 test("waits for a reviewer report and keeps its original pair if the diff then moves", async () => {
   const rows = []
   const store = memoryStore(rows)
