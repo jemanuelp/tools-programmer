@@ -34,6 +34,33 @@ function fixture(options = {}) {
   return { ...coordinator, calls, drift: () => { live = { ...original, candidate: "c".repeat(40) } } }
 }
 
+test("native dispatch opens only after approval and requires the originating parent", async () => {
+  for (const parentID of [session, "ses_wrong"]) {
+    const calls = []
+    const f = fixture({ async openNativeExecutor({ originSession, reviewers }) {
+      calls.push(["open", originSession, reviewers])
+      return {
+        parentID, onReviewer() {}, close() {},
+        async post(path, body) {
+          calls.push([path])
+          if (path === "/api/session") return { data: { id: "ses_child", parentID, agent: body.agent } }
+        },
+      }
+    } })
+    try {
+      const pending = await f.chat.prepare(74, session)
+      assert.deepEqual(calls, [])
+      await f.approval.decide(new URL(pending.url).pathname.split("/").at(-1), human, "approve")
+      await setImmediate()
+      assert.deepEqual(calls[0], ["open", session, [fit]])
+      assert.equal(f.chat.status(session).status, parentID === session ? "launched" : "unverified")
+      assert.equal(calls.length, parentID === session ? 3 : 1)
+    } finally {
+      await f.close()
+    }
+  }
+})
+
 test("session progress tracks acknowledged dispatch without exposing the approval grant", async () => {
   let release
   const gate = new Promise(resolve => { release = resolve })
@@ -247,6 +274,39 @@ test("shutdown cancels an active executor and restart exposes uncertainty withou
   assert.equal(closed, 1)
   assert.deepEqual(f.chat.status(session), { status: "unverified" })
   await assert.rejects(f.chat.prepare(74, session), /unavailable/)
+})
+
+test("native shutdown reports uncertainty when cleanup exceeds its budget", { timeout: 2000 }, async () => {
+  let entered, unblock, cleanups = 0
+  const submitted = new Promise(resolve => { entered = resolve })
+  const blocked = new Promise(resolve => { unblock = resolve })
+  const f = fixture({ drainMs: 0, cancelMs: 20, openNativeExecutor: async ({ signal }) => ({
+    parentID: session, onReviewer() {},
+    async post(path, body) {
+      if (path === "/api/session") {
+        return { data: { id: "ses_child", parentID: body.parentID, agent: body.agent } }
+      }
+      return new Promise((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+        entered()
+      })
+    },
+    close() { cleanups++; return blocked },
+  }) })
+  try {
+    const pending = await f.chat.prepare(74, session)
+    const id = new URL(pending.url).pathname.split("/").at(-1)
+    await f.approval.decide(id, human, "approve")
+    await submitted
+    const stopping = f.close()
+    await assert.rejects(stopping, /^Error: Review dispatch did not stop within the shutdown budget$/)
+    assert.equal(f.close(), stopping)
+    assert.equal(cleanups, 1)
+    assert.deepEqual(f.chat.status(session), { status: "unverified" })
+    await assert.rejects(f.approval.decide(id, human, "approve"), /unavailable/)
+  } finally {
+    unblock()
+  }
 })
 
 for (const mode of ["drain", "cancel"]) {

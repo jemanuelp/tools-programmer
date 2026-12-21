@@ -166,6 +166,11 @@ Do not run it as part of an isolated fixture test or baseline sync.
   survive a service restart. The full reports remain in the existing SQLite history;
   cancelled or expired requests do not produce report messages. This readback
   channel cannot approve a review, dispatch a worker, or resume a model.
+- **Native executor boundary (development only):** An explicitly injected,
+  trusted host can attach an approved reviewer to the originating session.
+  The adapter checks the child identity, location, and restricted permissions
+  before submitting its prompt. The configured service still uses the
+  isolated executor; authenticated host transport and enrollment are separate.
 - **Interrupted work:** Shutdown closes approval admission, gives active
   dispatch a short drain window, and cancels work that does not settle.
   A private marker is written before dispatch. After restart, the originating

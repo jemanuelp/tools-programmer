@@ -8,13 +8,14 @@ const active = state => ["selecting", "awaiting_approval", "running"].includes(s
 const recentReportLimit = 4
 
 // These adapters belong to the trusted host, never the model-facing tool input.
-// openExecutor must return an independently isolated host, not the chat session.
-export function createSharedReviewCoordinator({ origin, principal, resolve, select, openExecutor,
+// The default executor must run outside the chat session. A trusted native
+// executor must instead attach to the exact originating session.
+export function createSharedReviewCoordinator({ origin, principal, resolve, select, openExecutor, openNativeExecutor,
   ttlMs = 120_000, now = Date.now, journal, transcript, drainMs = 2000, cancelMs = 6000 }) {
   if (new URL(origin).protocol !== "https:" || typeof principal !== "string" || !principal ||
       !Number.isSafeInteger(ttlMs) || ttlMs < 1 ||
       ![drainMs, cancelMs].every(ms => Number.isSafeInteger(ms) && ms >= 0) ||
-      ![resolve, select, openExecutor, now].every(value => typeof value === "function")) {
+      ![resolve, select, openNativeExecutor ?? openExecutor, now].every(value => typeof value === "function")) {
     throw new Error("Invalid shared review host configuration")
   }
   const sessions = new Map()
@@ -81,12 +82,17 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
     signal.throwIfAborted()
     if (stopping) return { status: "cancelled" }
     const context = { ...resolved.context, runID: randomUUID() }
-    const executor = await openExecutor({ context, pair: plan.pair, reviewers: [...input.reviewers], signal })
+    const options = { context, pair: plan.pair, reviewers: [...input.reviewers], signal }
+    const executor = openNativeExecutor
+      ? await openNativeExecutor({ ...options, originSession: input.session })
+      : await openExecutor(options)
     job.executor = executor
     try {
       signal.throwIfAborted()
-      if (executor?.parentID === input.session || ![executor?.post, executor?.onReviewer, executor?.close].every(fn => typeof fn === "function")) {
-        throw new Error("An isolated reviewer executor is required")
+      const isOriginParent = executor?.parentID === input.session
+      if (isOriginParent !== Boolean(openNativeExecutor) ||
+          ![executor?.post, executor?.onReviewer, executor?.close].every(fn => typeof fn === "function")) {
+        throw new Error("Reviewer executor parent does not match the configured host mode")
       }
       const result = await createOpenCodeReviewDispatcher({
         post: guarded(executor.post), onReviewer: executor.onReviewer, parentID: executor.parentID,
@@ -114,7 +120,10 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
           context, pair: plan.pair, launched: awaiting, readPair,
           required: [...plan.recommended.map(({ id }) => id), ...input.reviewers],
           selected: input.reviewers, store: executor.storeFor(context, plan.pair),
-          onReceived: id => mark(id, "received"),
+          onReceived: id => {
+            executor.onReportReceived?.(id)
+            mark(id, "received")
+          },
           onVerified: (info, stored) => {
             // The stored report remains valid even if executor cleanup fails.
             try { publishReport(input.session, reviewTranscriptMessage(info, stored, input.pr)) }
