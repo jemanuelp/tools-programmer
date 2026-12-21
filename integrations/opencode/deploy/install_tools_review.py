@@ -44,7 +44,8 @@ def validate_config(data):
                     "project", "repository", "checkout", "database", "model"}
         if required - config.keys() or config.keys() - (required | FIXED.keys() | {"executionMode"}):
             raise ValueError()
-        if config.get("executionMode", "isolated") not in ("isolated", "native"):
+        mode = config.get("executionMode", "isolated")
+        if mode not in ("isolated", "native"):
             raise ValueError()
         for key, value in FIXED.items():
             if key in config and config[key] != value:
@@ -53,7 +54,7 @@ def validate_config(data):
             if not isinstance(config[key], str) or not config[key].strip() or any(
                     ord(c) < 32 for c in config[key]):
                 raise ValueError()
-        if config.get("executionMode") == "native" and not re.fullmatch(
+        if mode == "native" and not re.fullmatch(
                 r"[\w.-]+/[\w./:-]+", config["model"], re.ASCII):
             raise InstallError("Native mode requires a provider/model identifier")
         for key in ("checkout", "database"):
@@ -73,10 +74,17 @@ def validate_config(data):
             raise ValueError()
         if not all(isinstance(value, str) and value.strip() for value in chat.values()):
             raise ValueError()
-        if (not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", chat["origin"]) or
-                not urlsplit(chat["origin"]).port or not Path(chat["directory"]).is_absolute() or
+        chat_origin = chat["origin"]
+        if (not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", chat_origin) or
+                not Path(chat["directory"]).is_absolute() or
                 ":" in chat["username"]):
             raise ValueError()
+        port = urlsplit(chat_origin).port
+        if not port:
+            raise ValueError()
+        # The native host requires URL.origin to match its input and URL.port to be set.
+        if mode == "native" and (port == 80 or chat_origin != f"http://127.0.0.1:{port}"):
+            raise InstallError("Native mode requires a canonical OpenCode loopback origin with a non-default port")
         return (json.dumps(config | FIXED, sort_keys=True, indent=2) + "\n").encode()
     except (ValueError, UnicodeError):
         raise InstallError("Invalid service configuration; see service.example.json") from None

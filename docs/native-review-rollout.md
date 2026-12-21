@@ -40,6 +40,9 @@ explicit `"executionMode": "native"`, a `provider/model` identifier, and
 install the private service credential, and add its `LoadCredential`
 directive. The installer refuses to replace an
 existing installation; do not use it as an upgrade or token-rotation command.
+Use a canonical OpenCode origin, such as `http://127.0.0.1:4096`. The
+native installer rejects leading zeros in the port and the default HTTP
+port `80` before writing installation files.
 OpenCode enrollment is separate: arrange for the intended OpenCode host to
 receive the same token through its private launch configuration and load the
 staged plugin. Do not place the token in plugin options or chat. Rehearse both
