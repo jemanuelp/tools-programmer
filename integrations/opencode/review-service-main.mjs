@@ -5,6 +5,7 @@ import { createGitHubChatResolver } from "./review-chat-resolver.mjs"
 import { createNativeReviewSelector } from "./review-native-selector.mjs"
 import { startConfiguredReviewService } from "./review-service-runtime.mjs"
 import { createReviewDispatchJournal } from "./review-dispatch-journal.mjs"
+import { createReviewTranscript } from "./review-transcript.mjs"
 
 export function allowsSystemdCredentialMode(directory, directoryStat, fileStat, mountInfo) {
   if (!/^\/run\/credentials\/[A-Za-z0-9_.@-]+\.service$/.test(directory) ||
@@ -55,8 +56,11 @@ export async function runSharedReviewService(config, credentialsDirectory) {
   if (!scratch.isDirectory() || scratch.uid !== process.getuid() || (scratch.mode & 0o077)) {
     throw new Error("Review worker state directory is not private")
   }
+  let transcript
+  try { transcript = createReviewTranscript(tempBase) }
+  catch { console.error("Review transcript storage unavailable; chat reports will be transient.") }
   return startConfiguredReviewService({
-    ...config, modelKey, journal: createReviewDispatchJournal(tempBase),
+    ...config, modelKey, journal: createReviewDispatchJournal(tempBase), transcript,
     resolve: createGitHubChatResolver({ checkout, project, repository, token: githubToken }),
     select: createNativeReviewSelector({ origin: chat?.origin, directory: chat?.directory, username: chat?.username, password }),
   })

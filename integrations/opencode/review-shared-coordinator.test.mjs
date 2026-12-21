@@ -89,7 +89,7 @@ test("a verified report is visible while final write is pending, with no other r
     const rows = [{ id: 1, report: {
       version: 1, project: context.project, pr: context.pr, issue: context.issue,
       effective_base_sha: original.base, candidate_sha: original.candidate,
-      criteria: [{ id: "C1", status: "met", evidence: [`tp-review://runs/${context.runID}/agents/${fit}`] }],
+      criteria: [{ id: "C1", status: "met", evidence: [`tp-review://runs/${context.runID}/agents/${fit}`, "fixture:checked"] }],
     } }]
     return {
       parentID: "ses_isolated", onReviewer() {}, close() {},
@@ -119,6 +119,12 @@ test("a verified report is visible while final write is pending, with no other r
     release()
     await setImmediate()
     assert.equal(f.chat.progress(session).phase, "finished")
+    assert.deepEqual(f.chat.reports(session).map(({ id, pr, phase, criteria }) =>
+      ({ id, pr, phase, criteria: criteria.map(({ id, status }) => ({ id, status })) })),
+    [{ id: 2, pr: 74, phase: "complete", criteria: [{ id: "C1", status: "met" }] }])
+    assert.deepEqual(f.chat.reports("ses_other"), [])
+    await f.chat.prepare(75, session)
+    assert.equal(f.chat.reports(session).length, 1)
   } finally {
     release()
     await f.close()
@@ -136,6 +142,74 @@ test("a known launch failure never looks like report success", async () => {
   assert.deepEqual(f.chat.progress(session), {
     pr: 74, phase: "finished", reviewers: [{ id: fit, state: "failed" }],
   })
+})
+
+test("a verified report remains visible if worker cleanup fails", async () => {
+  const f = fixture({ openExecutor: async ({ context, pair }) => {
+    const rows = [{ id: 1, report: {
+      version: 1, ...context, effective_base_sha: pair.base, candidate_sha: pair.candidate,
+      criteria: [{ id: "C1", status: "met",
+        evidence: [`tp-review://runs/${context.runID}/agents/${fit}`, "fixture:checked"], checks: [] }],
+    } }]
+    return {
+      parentID: "ses_isolated", onReviewer() {}, close() { throw Error("fixture cleanup failure") },
+      async post(path, body) {
+        if (path === "/api/session") return { data: { id: "ses_child", parentID: body.parentID, agent: body.agent } }
+      },
+      storeFor: () => ({ list: () => [...rows], save(report) {
+        const row = { id: 2, report }; rows.push(row); return row
+      } }),
+    }
+  } })
+  const pending = await f.chat.prepare(74, session)
+  await f.approval.decide(new URL(pending.url).pathname.split("/").at(-1), human, "approve")
+  await setImmediate()
+  assert.deepEqual(f.chat.status(session), { status: "unverified" })
+  assert.deepEqual(f.chat.reports(session).map(({ id }) => id), [2])
+})
+
+test("a transcript write failure keeps the verified report visible only in its originating session", async () => {
+  const history = [{ id: 1, pr: 73 }]
+  let attempted
+  const f = fixture({
+    transcript: {
+      list: id => id === session ? history : [],
+      add(id, message) {
+        assert.equal(id, session)
+        attempted = message
+        throw Object.assign(Error("fixture transcript write failed"), { code: "ENOSPC" })
+      },
+    },
+    openExecutor: async ({ context, pair }) => {
+      const rows = [{ id: 1, report: {
+        version: 1, ...context, effective_base_sha: pair.base, candidate_sha: pair.candidate,
+        criteria: [{ id: "C1", status: "met", checks: [],
+          evidence: [`tp-review://runs/${context.runID}/agents/${fit}`, "fixture:checked"] }],
+      } }]
+      return {
+        parentID: "ses_isolated", onReviewer() {}, close() {},
+        async post(path, body) {
+          if (path === "/api/session") return { data: { id: "ses_child", parentID: body.parentID, agent: body.agent } }
+        },
+        storeFor: () => ({ list: () => [...rows], save(report) {
+          const row = { id: 2, report }; rows.push(row); return row
+        } }),
+      }
+    },
+  })
+  try {
+    const pending = await f.chat.prepare(74, session)
+    await f.approval.decide(new URL(pending.url).pathname.split("/").at(-1), human, "approve")
+    await setImmediate()
+    assert.equal(f.chat.status(session).report.consolidatedReportID, 2)
+    assert.deepEqual(f.chat.reports(session).map(({ id, pr }) => [id, pr]), [[1, 73], [2, 74]])
+    assert.deepEqual(f.chat.reports("ses_other"), [])
+    // The write may have become visible before a later storage operation failed.
+    history.push(attempted)
+    assert.deepEqual(f.chat.reports(session).map(({ id }) => id), [1, 2])
+  } finally {
+    await f.close()
+  }
 })
 
 test("shutdown cancels an active executor and restart exposes uncertainty without replay", async () => {

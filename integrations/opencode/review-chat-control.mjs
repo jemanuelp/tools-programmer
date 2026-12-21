@@ -17,6 +17,12 @@ export function createReviewChatControl(chat) {
       try { return reply(200, { review: chat.progress(progress[1]) }) }
       catch { return reply(409, { error: "Review progress unavailable." }) }
     }
+    const reports = /^\/reports\/(ses_[a-zA-Z0-9]{1,120})$/.exec(req.url ?? "")
+    if (reports && typeof chat.reports === "function") {
+      if (req.method !== "GET") return reply(405, { error: "Method not allowed." })
+      try { return reply(200, { reports: chat.reports(reports[1]) }) }
+      catch { return reply(409, { error: "Review reports unavailable." }) }
+    }
     const prepare = req.url === "/prepare"
     if (!prepare && req.url !== "/status") return reply(404, { error: "Unknown operation." })
     if (req.method !== "POST") return reply(405, { error: "Method not allowed." })
