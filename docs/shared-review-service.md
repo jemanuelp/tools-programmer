@@ -166,11 +166,15 @@ Do not run it as part of an isolated fixture test or baseline sync.
   survive a service restart. The full reports remain in the existing SQLite history;
   cancelled or expired requests do not produce report messages. This readback
   channel cannot approve a review, dispatch a worker, or resume a model.
-- **Native executor boundary (development only):** An explicitly injected,
-  trusted host can attach an approved reviewer to the originating session.
-  The adapter checks the child identity, location, and restricted permissions
-  before submitting its prompt. The configured service still uses the
-  isolated executor; authenticated host transport and enrollment are separate.
+- **Native host channel (development only):** Isolated execution remains the
+  default. With explicit native configuration and enrolled credentials, the
+  trusted OpenCode plugin can call the two bound reviewer tools over the local
+  review socket. The service rechecks the child, parent, location, and exact
+  permissions before each call. The channel does not expose approval or
+  dispatch. OpenCode requests have a five-second timeout, including prompt
+  acknowledgement so cleanup can proceed. Installer enrollment is separate.
+  Before activating on a shared host, verify that its launch credential is
+  not inherited by untrusted tools or subprocesses.
 - **Interrupted work:** Shutdown closes approval admission, gives active
   dispatch a short drain window, and cancels work that does not settle.
   A private marker is written before dispatch. After restart, the originating
