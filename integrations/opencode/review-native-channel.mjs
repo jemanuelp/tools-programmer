@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto"
 import { isAbsolute } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { openNativeReviewExecutor, nativeReviewerPermissions } from "./review-native-executor.mjs"
+import { nativeRequestTimeoutMs } from "./review-native-timing.mjs"
 
 const sessionPattern = /^ses_[a-zA-Z0-9]{1,120}$/
 const allowed = new Set(["tools_programmer_review_diff", "tools_programmer_review_report"])
@@ -49,9 +50,10 @@ export function createNativeReviewHost({ origin, directory, username, password, 
   async function request(path, body, signal) {
     const url = new URL(path, target)
     url.searchParams.set("location[directory]", directory)
+    const timeout = AbortSignal.timeout(nativeRequestTimeoutMs)
     const response = await fetcher(url, {
       method: body === undefined ? "GET" : "POST", redirect: "error",
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5000)]) : AbortSignal.timeout(5000),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`,
         "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),

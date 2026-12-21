@@ -175,6 +175,9 @@ Do not run it as part of an isolated fixture test or baseline sync.
   permissions before each call. The channel does not expose approval or
   dispatch. OpenCode requests have a five-second timeout, including prompt
   acknowledgement so cleanup can proceed. Installer enrollment is separate.
+  After the initial drain, native shutdown allows up to eleven seconds for
+  acknowledgement, interruption, and local cleanup. The isolated shutdown
+  budget is unchanged.
   Before activating on a shared host, verify that its launch credential is
   not inherited by untrusted tools or subprocesses.
 - **Interrupted work:** Shutdown closes approval admission, gives active
