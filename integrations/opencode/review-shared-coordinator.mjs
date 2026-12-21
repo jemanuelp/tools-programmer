@@ -42,6 +42,11 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
   async function dispatch(grant, job) {
     const { input, resolved, plan } = grant
     const { signal } = job.controller
+    const mark = (id, state) => {
+      if (!signal.aborted && grant.entry.value.status === "running" && grant.entry.reviewers.has(id)) {
+        grant.entry.reviewers.set(id, state)
+      }
+    }
     const guarded = fn => async (...args) => {
       signal.throwIfAborted()
       const result = await fn(...args)
@@ -65,6 +70,7 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
       }
       const result = await createOpenCodeReviewDispatcher({
         post: guarded(executor.post), onReviewer: executor.onReviewer, parentID: executor.parentID,
+        onLaunched: id => mark(id, "started"),
         model: executor.model, context, reviewerInstructions: executor.reviewerInstructions,
         readPair, readPaths, checkCheckout,
         preserveIncompleteDispatch: true,
@@ -73,6 +79,7 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
       signal.throwIfAborted()
       const awaiting = [...result.launched]
       const failure = result.dispatchFailure
+      if (failure) mark(failure.reviewer, failure.stage === "submit_prompt" ? "unverified" : "failed")
       if (failure?.stage === "submit_prompt" && failure.session) {
         awaiting.push({ id: failure.reviewer, session: failure.session })
       }
@@ -87,6 +94,9 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
           context, pair: plan.pair, launched: awaiting, readPair,
           required: [...plan.recommended.map(({ id }) => id), ...input.reviewers],
           selected: input.reviewers, store: executor.storeFor(context, plan.pair),
+          onReceived: id => mark(id, "received"),
+          hasFailed: typeof executor.hasFailed === "function" ? id => executor.hasFailed(id) : undefined,
+          onFailed: id => mark(id, "failed"),
           includeProgress: true, checkFreshnessWhileWaiting: false, signal,
         })
         return { ...summary, report }
@@ -110,6 +120,9 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
       value = { status: "unverified" }
     }
     grant.entry.value = value
+    for (const [id, state] of grant.entry.reviewers) {
+      if (state === "started" || state === "waiting") grant.entry.reviewers.set(id, "unverified")
+    }
   }
 
   async function settlesWithin(promises, ms) {
@@ -147,6 +160,15 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
       return shutdown
     },
     chat: {
+      progress(session) {
+        expire()
+        const entry = sessions.get(session)
+        if (!entry) return null
+        const { status } = entry.value
+        const phase = active(status) || ["cancelled", "expired", "unverified"].includes(status)
+          ? status : "finished"
+        return { pr: entry.pr, phase, reviewers: [...entry.reviewers].map(([id, state]) => ({ id, state })) }
+      },
       status(session) {
         expire()
         const live = sessions.get(session)?.value
@@ -170,7 +192,7 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
           if (!removable) throw new Error("Review coordinator is busy")
           sessions.delete(removable[0])
         }
-        const entry = { pr, value: { status: "selecting" } }
+        const entry = { pr, value: { status: "selecting" }, reviewers: new Map() }
         sessions.set(session, entry)
         try {
           const resolved = await resolve(pr, session)
@@ -193,6 +215,7 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
               selected.some(id => !eligible.has(id))) throw new Error("Invalid reviewer selection")
           const id = randomUUID()
           const input = { session, pr, base: plan.pair.base, head: plan.pair.candidate, reviewers: [...selected] }
+          for (const id of selected) entry.reviewers.set(id, "waiting")
           grants.set(id, { input, resolved, plan, entry, deadline: now() + ttlMs })
           entry.value = { status: "awaiting_approval", url: new URL(`/approval/${id}`, origin).href }
           return structuredClone(entry.value)

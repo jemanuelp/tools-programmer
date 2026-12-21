@@ -79,6 +79,7 @@ function consolidateCriteria(context, reports, blockMet) {
 
 export async function finishReview({
   context, pair, launched, required, readPair, store, selected,
+  onReceived, hasFailed, onFailed,
   timeoutMs = 120_000, intervalMs = 1000, includeProgress = false, checkFreshnessWhileWaiting = true, signal,
 }) {
   if (!context.runID || !launched.length || !Number.isFinite(timeoutMs) || timeoutMs < 0 ||
@@ -92,13 +93,34 @@ export async function finishReview({
       return live.base === pair.base && live.candidate === pair.candidate ? "current" : "stale"
     } catch { return "unknown" }
   }
+  const failed = new Set()
   let matches, state = "current"
   for (;;) {
     signal?.throwIfAborted()
     matches = listForRun(await store.list(), context, pair, reviewers)
+    if (hasFailed) {
+      const observedFailures = await Promise.all(launched.map(async ({ id, session }) => {
+        if (matches.has(id) || failed.has(id)) return null
+        const knownFailed = await Promise.resolve().then(() => hasFailed(session)).catch(() => false)
+        return knownFailed === true ? id : null
+      }))
+      if (observedFailures.some(Boolean)) {
+        // A worker can save its report and then fail in a later model step.
+        // Re-read after observing failure so that committed evidence wins.
+        matches = listForRun(await store.list(), context, pair, reviewers)
+        for (const id of observedFailures) {
+          if (!id || matches.has(id)) continue
+          failed.add(id)
+          onFailed?.(id)
+        }
+      }
+    }
+    for (const id of reviewers) {
+      if (matches.get(id)?.length === 1) onReceived?.(id)
+    }
     if (checkFreshnessWhileWaiting) state = await freshness()
     const remaining = deadline - Date.now()
-    if (state !== "current" || reviewers.every(id => matches.has(id)) || remaining <= 0) break
+    if (state !== "current" || reviewers.every(id => matches.has(id) || failed.has(id)) || remaining <= 0) break
     await sleep(Math.min(intervalMs, remaining), undefined, { signal })
   }
   const missing = expected.filter(id => !matches.has(id))
@@ -121,7 +143,8 @@ export async function finishReview({
   const latest = await freshness()
   const progress = includeProgress ? {
     stoppedBecause: state === "current"
-      ? (reviewers.every(id => matches.has(id)) ? "reports_received" : "deadline") : state,
+      ? (reviewers.every(id => matches.has(id)) ? "reports_received"
+        : reviewers.every(id => matches.has(id) || failed.has(id)) ? "reviewer_failed" : "deadline") : state,
     received: reviewers.flatMap(reviewer => matches.get(reviewer)?.length === 1
       ? [{ reviewer, reportID: matches.get(reviewer)[0].id }] : []),
     awaiting: reviewers.filter(id => !matches.has(id)),

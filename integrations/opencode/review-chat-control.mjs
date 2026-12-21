@@ -11,6 +11,12 @@ export function createReviewChatControl(chat) {
       res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" })
       res.end(JSON.stringify(data))
     }
+    const progress = /^\/progress\/(ses_[a-zA-Z0-9]{1,120})$/.exec(req.url ?? "")
+    if (progress && typeof chat.progress === "function") {
+      if (req.method !== "GET") return reply(405, { error: "Method not allowed." })
+      try { return reply(200, { review: chat.progress(progress[1]) }) }
+      catch { return reply(409, { error: "Review progress unavailable." }) }
+    }
     const prepare = req.url === "/prepare"
     if (!prepare && req.url !== "/status") return reply(404, { error: "Unknown operation." })
     if (req.method !== "POST") return reply(405, { error: "Method not allowed." })

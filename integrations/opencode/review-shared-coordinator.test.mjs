@@ -34,6 +34,110 @@ function fixture(options = {}) {
   return { ...coordinator, calls, drift: () => { live = { ...original, candidate: "c".repeat(40) } } }
 }
 
+test("session progress tracks acknowledged dispatch without exposing the approval grant", async () => {
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const calls = []
+  const f = fixture({ openExecutor: async () => ({
+    parentID: "ses_isolated", onReviewer() {}, close() {},
+    async post(path, body) {
+      calls.push(path)
+      if (path === "/api/session") return { data: { id: "ses_child", parentID: body.parentID, agent: body.agent } }
+      await gate
+    },
+  }) })
+  try {
+    const pending = await f.chat.prepare(74, session)
+    const id = new URL(pending.url).pathname.split("/").at(-1)
+    assert.deepEqual(f.chat.progress(session), {
+      pr: 74, phase: "awaiting_approval", reviewers: [{ id: fit, state: "waiting" }],
+    })
+    assert.equal(f.chat.progress("ses_other"), null)
+    assert.equal(calls.length, 0)
+    await f.approval.decide(id, human, "approve")
+    await setImmediate()
+    assert.equal(f.chat.progress(session).reviewers[0].state, "waiting")
+    assert.equal(calls.length, 2)
+    release()
+    await setImmediate()
+    assert.deepEqual(f.chat.progress(session), {
+      pr: 74, phase: "finished", reviewers: [{ id: fit, state: "unverified" }],
+    })
+  } finally {
+    release()
+    await f.close()
+  }
+})
+
+test("cancelled and expired selections never dispatch and remain readable", async () => {
+  let time = 0
+  const f = fixture({ ttlMs: 5, now: () => time })
+  const pending = await f.chat.prepare(74, session)
+  await f.approval.decide(new URL(pending.url).pathname.split("/").at(-1), human, "cancel")
+  assert.equal(f.chat.progress(session).phase, "cancelled")
+  await f.chat.prepare(74, session)
+  time = 5
+  assert.equal(f.chat.progress(session).phase, "expired")
+  assert.deepEqual(f.calls, [])
+})
+
+test("a verified report is visible while final write is pending, with no other reviewer", { timeout: 2000 }, async () => {
+  let release, writing
+  const saveGate = new Promise(resolve => { release = resolve })
+  const saving = new Promise(resolve => { writing = resolve })
+  const f = fixture({ openExecutor: async ({ context }) => {
+    const rows = [{ id: 1, report: {
+      version: 1, project: context.project, pr: context.pr, issue: context.issue,
+      effective_base_sha: original.base, candidate_sha: original.candidate,
+      criteria: [{ id: "C1", status: "met", evidence: [`tp-review://runs/${context.runID}/agents/${fit}`] }],
+    } }]
+    return {
+      parentID: "ses_isolated", onReviewer() {}, close() {},
+      async post(path, body) {
+        if (path === "/api/session") return { data: { id: "ses_child", parentID: body.parentID, agent: body.agent } }
+      },
+      storeFor: () => ({ list: () => [...rows], async save(report) {
+        writing()
+        await saveGate
+        const row = { id: 2, report }
+        rows.push(row)
+        return row
+      } }),
+    }
+  } })
+  try {
+    const pending = await f.chat.prepare(74, session)
+    await f.approval.decide(new URL(pending.url).pathname.split("/").at(-1), human, "approve")
+    await saving
+    assert.deepEqual(f.chat.progress(session), {
+      pr: 74, phase: "running", reviewers: [{ id: fit, state: "received" }],
+    })
+    const secondRead = f.chat.progress(session)
+    secondRead.reviewers.pop()
+    assert.equal(f.chat.progress(session).reviewers.length, 1)
+    assert.equal(f.chat.progress("ses_other"), null)
+    release()
+    await setImmediate()
+    assert.equal(f.chat.progress(session).phase, "finished")
+  } finally {
+    release()
+    await f.close()
+  }
+})
+
+test("a known launch failure never looks like report success", async () => {
+  const f = fixture({ openExecutor: async () => ({
+    parentID: "ses_isolated", onReviewer() {}, close() {},
+    async post() { throw Error("fixture dispatch failure") },
+  }) })
+  const pending = await f.chat.prepare(74, session)
+  await f.approval.decide(new URL(pending.url).pathname.split("/").at(-1), human, "approve")
+  await setImmediate()
+  assert.deepEqual(f.chat.progress(session), {
+    pr: 74, phase: "finished", reviewers: [{ id: fit, state: "failed" }],
+  })
+})
+
 test("shutdown cancels an active executor and restart exposes uncertainty without replay", async () => {
   const entries = new Map()
   const journal = { read: key => entries.get(key) ?? null, write: (key, value) => entries.set(key, value),
@@ -53,6 +157,7 @@ test("shutdown cancels an active executor and restart exposes uncertainty withou
   } })
   const pending = await f.chat.prepare(74, session)
   const id = new URL(pending.url).pathname.split("/").at(-1)
+  await assert.rejects(f.approval.decide(id, "someone-else@example.test", "approve"), /unavailable/)
   await f.approval.decide(id, human, "approve")
   await entered
   assert.deepEqual(entries.get(session), { status: "running" })

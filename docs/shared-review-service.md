@@ -149,6 +149,14 @@ Do not run it as part of an isolated fixture test or baseline sync.
   separate `tools-review-config` group reads `service.json`; do not enroll
   chat clients in it. Credential sources and worker state stay private.
   After reboot, verify socket access from the actual OpenCode identity.
+- **Live progress in OpenChamber:** On a compatible OpenChamber build, set
+  `OPENCHAMBER_REVIEW_PROGRESS_SOCKET` in the OpenChamber server environment
+  to the existing chat socket path. Use the socket-client group only. The
+  owner UI reads a bounded snapshot of the displayed session; it does not
+  insert chat messages, resume a model, or change reviewer authority. Reloading
+  reads the latest snapshot retained by the same running review service.
+  This transient progress is not report history and is not restored by a
+  review-service restart.
 - **Interrupted work:** Shutdown closes approval admission, gives active
   dispatch a short drain window, and cancels work that does not settle.
   A private marker is written before dispatch. After restart, the originating
