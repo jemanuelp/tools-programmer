@@ -53,6 +53,9 @@ def validate_config(data):
             if not isinstance(config[key], str) or not config[key].strip() or any(
                     ord(c) < 32 for c in config[key]):
                 raise ValueError()
+        if config.get("executionMode") == "native" and not re.fullmatch(
+                r"[\w.-]+/[\w./:-]+", config["model"], re.ASCII):
+            raise InstallError("Native mode requires a provider/model identifier")
         for key in ("checkout", "database"):
             if not Path(config[key]).is_absolute():
                 raise ValueError()

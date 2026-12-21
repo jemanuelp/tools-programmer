@@ -63,6 +63,32 @@ test("close revokes access then interrupts only the submitted child without a re
   }
 })
 
+test("close accounts for a verified child returned after cancellation", async () => {
+  const controller = new AbortController(), calls = []
+  let started, returnChild
+  const requested = new Promise(resolve => { started = resolve })
+  const response = new Promise(resolve => { returnChild = resolve })
+  const executor = await openNativeReviewExecutor({
+    parentID, directory: parent.location.directory, reviewers: [reviewer], pair, context, signal: controller.signal,
+    get: async () => parent,
+    async post(path) {
+      calls.push([path])
+      started()
+      return response
+    },
+    async bind() { calls.push(["bind"]) },
+    async release(id) { calls.push(["release", id]) },
+    async interrupt(id) { calls.push(["interrupt", id]) },
+  })
+  const creation = assert.rejects(executor.post("/api/session", { parentID, agent: reviewer }), { name: "AbortError" })
+  await requested
+  controller.abort()
+  const closing = executor.close()
+  returnChild({ data: { id: childID, parentID, agent: reviewer, location: parent.location, permissions: policy } })
+  await Promise.all([creation, closing])
+  assert.deepEqual(calls, [["/api/session"], ["release", childID]])
+})
+
 test("a revision different from the approved pair cannot bind or prompt", async () => {
   const { calls, open } = fixture()
   const executor = await open()

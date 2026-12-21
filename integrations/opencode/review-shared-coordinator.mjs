@@ -133,6 +133,10 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
           onFailed: id => mark(id, "failed"),
           includeProgress: true, checkFreshnessWhileWaiting: false, signal,
         })
+        const received = new Set(report.progress.received.map(({ reviewer }) => reviewer))
+        for (const [id, state] of grant.entry.reviewers) {
+          if (state === "received" && !received.has(id)) mark(id, "unverified")
+        }
         return { ...summary, report }
       } catch {
         return { ...summary, reportUnavailable: true }

@@ -42,6 +42,16 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaises(INSTALLER.InstallError):
             INSTALLER.validate_config(json.dumps(config).encode())
 
+    def test_native_model_requires_provider_before_installation(self):
+        config = json.loads((HERE / "service.example.json").read_text())
+        config.update(executionMode="native", model="fixture-model")
+        with self.assertRaises(INSTALLER.InstallError):
+            INSTALLER.validate_config(json.dumps(config).encode())
+        config["model"] = "fixture/model"
+        self.assertEqual(json.loads(INSTALLER.validate_config(json.dumps(config).encode()))["model"], "fixture/model")
+        config.update(executionMode="isolated", model="fixture-model")
+        self.assertEqual(json.loads(INSTALLER.validate_config(json.dumps(config).encode()))["model"], "fixture-model")
+
     def test_native_files_and_credential_are_only_planned_for_explicit_opt_in(self):
         unit = (HERE / INSTALLER.UNIT.name).read_bytes()
         credential = pathlib.Path("/fixture/token")

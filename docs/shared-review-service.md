@@ -155,6 +155,8 @@ Do not run it as part of an isolated fixture test or baseline sync.
   owner UI reads a bounded snapshot of the displayed session; it does not
   insert chat messages, resume a model, or change reviewer authority. Reloading
   reads the latest snapshot retained by the same running review service.
+  Receipt progress is provisional: a reviewer whose report is excluded as
+  ambiguous at consolidation is shown as unverified.
   This transient progress is not report history and is not restored by a
   review-service restart.
 - **Report messages:** When at least one selected reviewer delivered a

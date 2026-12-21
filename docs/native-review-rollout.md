@@ -35,9 +35,10 @@ before opting into native mode. The service reads `native-host-token` from its
 systemd credential directory; the plugin reads
 `TOOLS_PROGRAMMER_NATIVE_HOST_TOKEN` from its host process environment. The
 base service unit stays unchanged for isolated mode. On a fresh installation,
-explicit `"executionMode": "native"` and `--native-host-token-file` cause the
-installer to stage the shared plugin, install the private service credential,
-and add its `LoadCredential` directive. The installer refuses to replace an
+explicit `"executionMode": "native"`, a `provider/model` identifier, and
+`--native-host-token-file` cause the installer to stage the shared plugin,
+install the private service credential, and add its `LoadCredential`
+directive. The installer refuses to replace an
 existing installation; do not use it as an upgrade or token-rotation command.
 OpenCode enrollment is separate: arrange for the intended OpenCode host to
 receive the same token through its private launch configuration and load the
