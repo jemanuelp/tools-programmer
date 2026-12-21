@@ -7,7 +7,7 @@ import { startSharedReviewService } from "./review-shared-service.mjs"
 export function startConfiguredReviewService({
   socketPath, socketMode, port, origin, issuer, audience, email, loadKeys, resolve, select,
   checkout, database, executable, opencode, project, repository, model, providers, modelKey,
-  path, tempBase, journal,
+  path, tempBase, journal, transcript,
 }) {
   if (![checkout, database, executable, opencode].every(value => typeof value === "string" && isAbsolute(value)) ||
       typeof project !== "string" || !project || typeof repository !== "string" || !repository ||
@@ -15,7 +15,7 @@ export function startConfiguredReviewService({
     throw new Error("Invalid configured review service")
   }
   return startSharedReviewService({
-    socketPath, socketMode, port, origin, issuer, audience, email, loadKeys, select, journal,
+    socketPath, socketMode, port, origin, issuer, audience, email, loadKeys, select, journal, transcript,
     async resolve(pr, session) {
       const resolved = await resolve(pr, session)
       if (resolved?.context?.project !== project) throw new Error("PR resolution is outside the configured project")

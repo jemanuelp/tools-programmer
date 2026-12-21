@@ -1,14 +1,16 @@
 import { randomUUID } from "node:crypto"
 import { createOpenCodeReviewDispatcher, reviewPlan } from "./review-dispatch.mjs"
 import { finishReview } from "./review-results.mjs"
+import { reviewTranscriptMessage } from "./review-transcript.mjs"
 
 const samePair = (a, b) => a?.base === b?.base && a?.candidate === b?.candidate
 const active = state => ["selecting", "awaiting_approval", "running"].includes(state)
+const recentReportLimit = 4
 
 // These adapters belong to the trusted host, never the model-facing tool input.
 // openExecutor must return an independently isolated host, not the chat session.
 export function createSharedReviewCoordinator({ origin, principal, resolve, select, openExecutor,
-  ttlMs = 120_000, now = Date.now, journal, drainMs = 2000, cancelMs = 6000 }) {
+  ttlMs = 120_000, now = Date.now, journal, transcript, drainMs = 2000, cancelMs = 6000 }) {
   if (new URL(origin).protocol !== "https:" || typeof principal !== "string" || !principal ||
       !Number.isSafeInteger(ttlMs) || ttlMs < 1 ||
       ![drainMs, cancelMs].every(ms => Number.isSafeInteger(ms) && ms >= 0) ||
@@ -18,6 +20,7 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
   const sessions = new Map()
   const grants = new Map()
   const jobs = new Set()
+  const messages = new Map()
   let stopping = false, shutdown
   const unavailable = () => new Error("Shared review service is unavailable")
   function closeGrant(id, grant, value) {
@@ -37,6 +40,23 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
   function closeExecutor(job) {
     if (!job.executor) return
     return job.cleanup ??= Promise.resolve().then(() => job.executor.close())
+  }
+
+  function publishReport(session, message) {
+    if (!message) return
+    if (transcript) {
+      try {
+        transcript.add(session, message)
+        return
+      } catch {
+        // Keep the verified projection visible even if transcript storage fails.
+      }
+    }
+    if (!messages.has(session) && messages.size >= 256) messages.delete(messages.keys().next().value)
+    const history = messages.get(session) ?? []
+    if (!history.some(row => row.id === message.id)) {
+      messages.set(session, [...history, message].slice(-recentReportLimit))
+    }
   }
 
   async function dispatch(grant, job) {
@@ -95,6 +115,11 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
           required: [...plan.recommended.map(({ id }) => id), ...input.reviewers],
           selected: input.reviewers, store: executor.storeFor(context, plan.pair),
           onReceived: id => mark(id, "received"),
+          onVerified: (info, stored) => {
+            // The stored report remains valid even if executor cleanup fails.
+            try { publishReport(input.session, reviewTranscriptMessage(info, stored, input.pr)) }
+            catch { /* A UI projection must never change the review outcome. */ }
+          },
           hasFailed: typeof executor.hasFailed === "function" ? id => executor.hasFailed(id) : undefined,
           onFailed: id => mark(id, "failed"),
           includeProgress: true, checkFreshnessWhileWaiting: false, signal,
@@ -160,6 +185,18 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
       return shutdown
     },
     chat: {
+      reports(session) {
+        const temporary = messages.get(session) ?? []
+        let stored
+        try { stored = transcript?.list(session) ?? [] }
+        catch (error) {
+          if (!temporary.length) throw error
+          return structuredClone(temporary)
+        }
+        if (!temporary.length || !stored.length) return structuredClone(temporary.length ? temporary : stored)
+        const byID = new Map([...temporary, ...stored].map(message => [message.id, message]))
+        return structuredClone([...byID.values()].sort((a, b) => a.id - b.id).slice(-recentReportLimit))
+      },
       progress(session) {
         expire()
         const entry = sessions.get(session)
@@ -167,7 +204,9 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
         const { status } = entry.value
         const phase = active(status) || ["cancelled", "expired", "unverified"].includes(status)
           ? status : "finished"
-        return { pr: entry.pr, phase, reviewers: [...entry.reviewers].map(([id, state]) => ({ id, state })) }
+        const reportId = entry.value.report?.sourceReportIDs?.length ? entry.value.report.consolidatedReportID : undefined
+        return { pr: entry.pr, phase, reviewers: [...entry.reviewers].map(([id, state]) => ({ id, state })),
+          ...(reportId === undefined ? {} : { reportId }) }
       },
       status(session) {
         expire()

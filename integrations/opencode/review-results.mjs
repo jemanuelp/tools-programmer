@@ -79,7 +79,7 @@ function consolidateCriteria(context, reports, blockMet) {
 
 export async function finishReview({
   context, pair, launched, required, readPair, store, selected,
-  onReceived, hasFailed, onFailed,
+  onReceived, hasFailed, onFailed, onVerified,
   timeoutMs = 120_000, intervalMs = 1000, includeProgress = false, checkFreshnessWhileWaiting = true, signal,
 }) {
   if (!context.runID || !launched.length || !Number.isFinite(timeoutMs) || timeoutMs < 0 ||
@@ -150,9 +150,11 @@ export async function finishReview({
     awaiting: reviewers.filter(id => !matches.has(id)),
     notSelected: expected.filter(id => !(selected ?? reviewers).includes(id)),
   } : undefined
-  return {
+  const summary = {
     runID: context.runID, pair, complete, freshness: state === "current" ? latest : state, missing, ambiguous,
     sourceReportIDs: reports.map(({ id }) => id), consolidatedReportID: stored.id,
     ...(progress ? { progress } : {}),
   }
+  onVerified?.(summary, stored)
+  return summary
 }

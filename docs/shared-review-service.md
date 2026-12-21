@@ -157,6 +157,15 @@ Do not run it as part of an isolated fixture test or baseline sync.
   reads the latest snapshot retained by the same running review service.
   This transient progress is not report history and is not restored by a
   review-service restart.
+- **Report messages:** When at least one selected reviewer delivered a
+  correlated report and the consolidated report was saved and verified,
+  the service prepares a bounded transcript entry for the originating chat.
+  The four newest entries per chat are kept in a private transcript directory
+  under `tempBase`. If transcript storage fails, the entry can still be read
+  by its originating chat from bounded service memory. That fallback does not
+  survive a service restart. The full reports remain in the existing SQLite history;
+  cancelled or expired requests do not produce report messages. This readback
+  channel cannot approve a review, dispatch a worker, or resume a model.
 - **Interrupted work:** Shutdown closes approval admission, gives active
   dispatch a short drain window, and cancels work that does not settle.
   A private marker is written before dispatch. After restart, the originating

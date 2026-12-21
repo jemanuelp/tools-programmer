@@ -8,6 +8,7 @@ import { tmpdir } from "node:os"
 import { setTimeout } from "node:timers/promises"
 import test from "node:test"
 import { startConfiguredReviewService } from "./review-service-runtime.mjs"
+import { createReviewTranscript } from "./review-transcript.mjs"
 
 function post(socketPath, path, value) {
   const data = value === undefined ? "" : JSON.stringify(value)
@@ -115,6 +116,7 @@ test("signed browser approval through the service launches real OpenCode and ret
       },
       checkout, database, executable, opencode, project: "fixture", repository: "example/fixture",
       model: "mock/fixture", path: process.env.PATH, tempBase: root,
+      transcript: createReviewTranscript(root),
       providers: { mock: { package: "@opencode/ai/providers/openai-compatible",
         settings: { baseURL: `http://127.0.0.1:${provider.address().port}/v1` },
         models: { fixture: { name: "Fixture" } } } },
@@ -153,8 +155,15 @@ test("signed browser approval through the service launches real OpenCode and ret
       assert.equal(report.freshness, "current")
       assert.equal(report.sourceReportIDs.length, 1)
       assert.deepEqual(await post(socketPath, `/progress/${session}`), [
-        200, { review: { pr: 1, phase: "finished", reviewers: [{ id: reviewer, state: "received" }] } },
+        200, { review: { pr: 1, phase: "finished", reportId: report.consolidatedReportID,
+          reviewers: [{ id: reviewer, state: "received" }] } },
       ])
+      const [reportCode, reportBody] = await post(socketPath, `/reports/${session}`)
+      assert.equal(reportCode, 200)
+      assert.equal(reportBody.reports[0].id, report.consolidatedReportID)
+      assert.deepEqual(reportBody.reports[0].criteria, [{ id: "C1", status: "met", checks: [] }])
+      assert.deepEqual(await post(socketPath, "/reports/ses_other"), [200, { reports: [] }])
+      assert.deepEqual(createReviewTranscript(root).list(session), reportBody.reports)
       rejectModel = true
       const [, failedPending] = await post(socketPath, "/prepare", { session, pr: 2 })
       const failedTarget = `http://127.0.0.1:${service.port}${new URL(failedPending.url).pathname}`
