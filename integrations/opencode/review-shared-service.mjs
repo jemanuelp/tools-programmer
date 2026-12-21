@@ -26,7 +26,7 @@ function stop(server) {
 // The process supervisor must run this under the service identity and provide
 // the trusted adapters. This module never creates an account or elevates.
 export async function startSharedReviewService({ socketPath, socketMode = 0o600, port = 43174,
-  origin, issuer, audience, email, loadKeys, resolve, select, openExecutor, openNativeExecutor, journal, transcript }) {
+  origin, issuer, audience, email, loadKeys, resolve, select, openExecutor, openNativeExecutor, nativeChannel, journal, transcript }) {
   if (typeof socketPath !== "string" || !isAbsolute(socketPath) ||
       ![0o600, 0o660].includes(socketMode) ||
       !Number.isInteger(port) || port < 0 || port > 65535) throw Error("Invalid review service listeners")
@@ -45,7 +45,7 @@ export async function startSharedReviewService({ socketPath, socketMode = 0o600,
     openExecutor, openNativeExecutor, journal, transcript })
   const browser = createServer({ headersTimeout: 5000, requestTimeout: 10_000 },
     createReviewApprovalHandler({ approval: coordinator.approval, issuer, audience, email, origin, loadKeys }))
-  const chat = createServer({ headersTimeout: 5000, requestTimeout: 10_000 }, createReviewChatControl(coordinator.chat))
+  const chat = createServer({ headersTimeout: 5000, requestTimeout: 10_000 }, createReviewChatControl(coordinator.chat, nativeChannel))
   try {
     await listen(browser, { host: "127.0.0.1", port })
     await listen(chat, { path: socketPath })

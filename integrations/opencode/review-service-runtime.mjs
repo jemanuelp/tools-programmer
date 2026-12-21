@@ -7,7 +7,7 @@ import { startSharedReviewService } from "./review-shared-service.mjs"
 export function startConfiguredReviewService({
   socketPath, socketMode, port, origin, issuer, audience, email, loadKeys, resolve, select,
   checkout, database, executable, opencode, project, repository, model, providers, modelKey,
-  path, tempBase, journal, transcript,
+  path, tempBase, journal, transcript, nativeHost,
 }) {
   if (![checkout, database, executable, opencode].every(value => typeof value === "string" && isAbsolute(value)) ||
       typeof project !== "string" || !project || typeof repository !== "string" || !repository ||
@@ -16,6 +16,7 @@ export function startConfiguredReviewService({
   }
   return startSharedReviewService({
     socketPath, socketMode, port, origin, issuer, audience, email, loadKeys, select, journal, transcript,
+    openNativeExecutor: nativeHost?.openNativeExecutor, nativeChannel: nativeHost?.channel,
     async resolve(pr, session) {
       const resolved = await resolve(pr, session)
       if (resolved?.context?.project !== project) throw new Error("PR resolution is outside the configured project")
