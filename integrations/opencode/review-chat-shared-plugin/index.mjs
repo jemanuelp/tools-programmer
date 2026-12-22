@@ -29,25 +29,38 @@ function call(socketPath, path, input, timeout, credential) {
       headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body),
         ...(credential ? { Authorization: `Bearer ${credential}` } : {}) },
     }, response => {
-      if (response.statusCode !== 200) {
+      const prepareConflict = !credential && path === "/prepare" && response.statusCode === 409
+      const conflict = () => reject(Error("Review request unavailable"))
+      if (response.statusCode !== 200 && !prepareConflict) {
         response.resume()
-        reject(Error(response.statusCode === 409 ? "Review request unavailable" : "Shared review service unavailable"))
+        if (response.statusCode === 409) conflict()
+        else unavailable()
         return
       }
+      const invalidResponse = prepareConflict ? conflict : unavailable
       let size = 0
       const bytes = []
       response.on("data", chunk => {
         size += chunk.length
-        if (size > 256 * 1024) { response.destroy(); unavailable(); return }
+        if (size > 256 * 1024) { response.destroy(); invalidResponse(); return }
         bytes.push(chunk)
       })
-      response.on("error", unavailable)
+      response.on("error", invalidResponse)
       response.on("end", () => {
         try {
           const reply = JSON.parse(Buffer.concat(bytes).toString())
+          if (prepareConflict) {
+            const { reason, issue } = reply ?? {}
+            if (reason !== "missing_acceptance_criteria" ||
+                !Number.isSafeInteger(issue) || issue < 1 || issue > 2147483647) return conflict()
+            return resolve({
+              status: "preparation_unavailable", reason, issue,
+              message: `Add an Acceptance criteria heading and at least one list item to issue #${issue}, then retry.`,
+            })
+          }
           if (!reply || typeof (credential ? reply.content : reply.status) !== "string") return unavailable()
           resolve(reply)
-        } catch { unavailable() }
+        } catch { invalidResponse() }
       })
     })
     req.on("error", unavailable)

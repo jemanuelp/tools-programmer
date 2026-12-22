@@ -7,6 +7,7 @@ import { join } from "node:path"
 import test from "node:test"
 import plugin, { appendSharedReviewPlugin } from "./index.mjs"
 import { createReviewChatControl } from "../review-chat-control.mjs"
+import { MissingReviewAcceptanceCriteria } from "../review-chat-resolver.mjs"
 
 test("fixture configuration appends one plugin and preserves all preexisting configuration", () => {
   const before = { agents: { "v1fintech/review": { mode: "primary" } }, default_agent: "v1fintech/review",
@@ -25,7 +26,12 @@ test(`plugin reaches only prepare/status over a real socket (${executable ? "MCP
   const socketPath = join(root, "chat.sock")
   const calls = []
   const server = createServer(createReviewChatControl({
-    prepare(pr, session) { calls.push(["prepare", pr, session]); return { status: "awaiting_approval" } },
+    prepare(pr, session) {
+      calls.push(["prepare", pr, session])
+      if (pr === 75) throw new MissingReviewAcceptanceCriteria(80)
+      if (pr === 76) throw Error("internal-only fixture")
+      return { status: "awaiting_approval" }
+    },
     status(session) { calls.push(["status", session]); return { status: "idle" } },
   }))
   await new Promise((resolve, reject) => {
@@ -54,6 +60,14 @@ test(`plugin reaches only prepare/status over a real socket (${executable ? "MCP
   assert.deepEqual(JSON.parse((await status.execute({}, { sessionID: "ses_other" })).content), { status: "idle" })
   await assert.rejects(prepare.execute({ pr: 74, approved: true }, { sessionID: "ses_origin" }), /PR number/)
   await assert.rejects(status.execute({ session: "ses_origin" }, { sessionID: "ses_other" }), /no arguments/)
-  assert.deepEqual(calls, [["prepare", 74, "ses_origin"], ["status", "ses_other"]])
+  assert.deepEqual(JSON.parse((await prepare.execute({ pr: 75 }, { sessionID: "ses_origin" })).content), {
+    status: "preparation_unavailable", reason: "missing_acceptance_criteria", issue: 80,
+    message: "Add an Acceptance criteria heading and at least one list item to issue #80, then retry.",
+  })
+  await assert.rejects(prepare.execute({ pr: 76 }, { sessionID: "ses_origin" }), {
+    message: executable ? "Shared review MCP request unavailable" : "Review request unavailable",
+  })
+  assert.deepEqual(calls, [["prepare", 74, "ses_origin"], ["status", "ses_other"],
+    ["prepare", 75, "ses_origin"], ["prepare", 76, "ses_origin"]])
 })
 }
