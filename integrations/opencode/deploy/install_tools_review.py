@@ -42,7 +42,10 @@ def validate_config(data):
             raise ValueError()
         required = {"port", "origin", "issuer", "audience", "email", "chat",
                     "project", "repository", "checkout", "database", "model"}
-        if required - config.keys() or config.keys() - (required | FIXED.keys()):
+        if required - config.keys() or config.keys() - (required | FIXED.keys() | {"executionMode"}):
+            raise ValueError()
+        mode = config.get("executionMode", "isolated")
+        if mode not in ("isolated", "native"):
             raise ValueError()
         for key, value in FIXED.items():
             if key in config and config[key] != value:
@@ -51,6 +54,9 @@ def validate_config(data):
             if not isinstance(config[key], str) or not config[key].strip() or any(
                     ord(c) < 32 for c in config[key]):
                 raise ValueError()
+        if mode == "native" and not re.fullmatch(
+                r"[\w.-]+/[\w./:-]+", config["model"], re.ASCII):
+            raise InstallError("Native mode requires a provider/model identifier")
         for key in ("checkout", "database"):
             if not Path(config[key]).is_absolute():
                 raise ValueError()
@@ -68,10 +74,17 @@ def validate_config(data):
             raise ValueError()
         if not all(isinstance(value, str) and value.strip() for value in chat.values()):
             raise ValueError()
-        if (not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", chat["origin"]) or
-                not urlsplit(chat["origin"]).port or not Path(chat["directory"]).is_absolute() or
+        chat_origin = chat["origin"]
+        if (not re.fullmatch(r"http://127\.0\.0\.1:[0-9]{1,5}", chat_origin) or
+                not Path(chat["directory"]).is_absolute() or
                 ":" in chat["username"]):
             raise ValueError()
+        port = urlsplit(chat_origin).port
+        if not port:
+            raise ValueError()
+        # The native host requires URL.origin to match its input and URL.port to be set.
+        if mode == "native" and (port == 80 or chat_origin != f"http://127.0.0.1:{port}"):
+            raise InstallError("Native mode requires a canonical OpenCode loopback origin with a non-default port")
         return (json.dumps(config | FIXED, sort_keys=True, indent=2) + "\n").encode()
     except (ValueError, UnicodeError):
         raise InstallError("Invalid service configuration; see service.example.json") from None
@@ -113,6 +126,29 @@ def check_target(path, data, mode, uid, gid):
     return True
 
 
+def native_install_files(enabled, unit, credential, integrations):
+    if enabled != (credential is not None):
+        raise InstallError("Select native mode and supply --native-host-token-file together")
+    if not enabled:
+        return unit, {}
+    token = read_input(credential, 8192, private=True).strip()
+    if not re.fullmatch(rb"[a-f0-9]{64}", token):
+        raise InstallError("Invalid native host credential")
+    section = b"\n[Service]\n"
+    if unit.count(section) != 1 or b"LoadCredential=native-host-token:" in unit:
+        raise InstallError("Unexpected native service unit template")
+    destination = ETC / "credentials" / "native-host-token"
+    unit = unit.replace(section, section + f"LoadCredential=native-host-token:{destination}\n".encode(), 1)
+    package = Path("review-chat-shared-plugin")
+    files = {destination: (token, 0o600, False)}
+    for name in ("index.mjs", "package.json"):
+        relative = package / name
+        files[PREFIX / "integrations/opencode" / relative] = (
+            read_input(integrations / relative, 1 << 20), 0o644, False,
+        )
+    return unit, files
+
+
 def run(*args):
     result = subprocess.run(args, env=ENV, cwd="/", stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -140,7 +176,8 @@ def lookup(lookup_fn, key):
 CLIENT_PROBE = """
 import os, socket, sys, time
 for path in ("/etc/tools-review/service.json", "/etc/tools-review/credentials/chat-password",
-             "/etc/tools-review/credentials/model-key"):
+             "/etc/tools-review/credentials/model-key",
+             "/etc/tools-review/credentials/native-host-token"):
     if os.access(path, os.R_OK):
         sys.exit(1)
 for _ in range(80):
@@ -188,8 +225,15 @@ def install(args):
     for name in ("index.mjs", "package.json"):
         relative = Path("review-chat-plugin") / name
         add(PREFIX / "integrations/opencode" / relative, read_input(integrations / relative, 1 << 20), 0o644)
-    add(UNIT, read_input(integrations / "deploy" / UNIT.name, 32 << 10), 0o644)
-    add(ETC / "service.json", validate_config(read_input(args.config, 64 << 10)), 0o640, True)
+    config = validate_config(read_input(args.config, 64 << 10))
+    native = json.loads(config).get("executionMode") == "native"
+    unit, native_files = native_install_files(
+        native, read_input(integrations / "deploy" / UNIT.name, 32 << 10),
+        args.native_host_token_file, integrations,
+    )
+    targets.update(native_files)
+    add(UNIT, unit, 0o644)
+    add(ETC / "service.json", config, 0o640, True)
     for name, path in (("chat-password", args.chat_password_file), ("model-key", args.model_key_file)):
         add(ETC / "credentials" / name, read_input(path, 8192, private=True), 0o600)
 
@@ -197,6 +241,8 @@ def install(args):
                    PREFIX / "integrations/opencode": 0o755,
                    PREFIX / "integrations/opencode/review-chat-plugin": 0o755,
                    ETC: 0o755, ETC / "credentials": 0o700}
+    if native:
+        directories[PREFIX / "integrations/opencode/review-chat-shared-plugin"] = 0o755
     guard = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
     try:
         group = lookup(grp.getgrnam, GROUP)
@@ -257,6 +303,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("config", "chat-password-file", "model-key-file"):
         parser.add_argument(f"--{flag}", required=True, type=Path)
+    parser.add_argument("--native-host-token-file", type=Path,
+                        help="Private credential file; required only for explicit native mode")
     parser.add_argument("--client-user", required=True, help="Authorize this existing OpenCode account for socket access only")
     try:
         install(parser.parse_args())

@@ -69,6 +69,9 @@ export function createBoundReviewerTools({ checkout, storeFor }) {
     releaseReviewers(parentID) {
       for (const [id, entry] of children) if (entry.parentID === parentID) children.delete(id)
     },
+    releaseReviewer(childID) {
+      children.delete(childID)
+    },
     tools: [{
       name: inspect,
       description: "Read one page of the bound committed diff. Start at page 1, then request every numbered page and retain its receipt.",

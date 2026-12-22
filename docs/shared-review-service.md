@@ -149,6 +149,39 @@ Do not run it as part of an isolated fixture test or baseline sync.
   separate `tools-review-config` group reads `service.json`; do not enroll
   chat clients in it. Credential sources and worker state stay private.
   After reboot, verify socket access from the actual OpenCode identity.
+- **Live progress in OpenChamber:** On a compatible OpenChamber build, set
+  `OPENCHAMBER_REVIEW_PROGRESS_SOCKET` in the OpenChamber server environment
+  to the existing chat socket path. Use the socket-client group only. The
+  owner UI reads a bounded snapshot of the displayed session; it does not
+  insert chat messages, resume a model, or change reviewer authority. Reloading
+  reads the latest snapshot retained by the same running review service.
+  Receipt progress is provisional: a reviewer whose report is excluded as
+  ambiguous at consolidation is shown as unverified.
+  If the consolidated report cannot be saved or verified, the snapshot carries
+  `reportUnavailable: true` without discarding reviewer receipts.
+  This transient progress is not report history and is not restored by a
+  review-service restart.
+- **Report messages:** When at least one selected reviewer delivered a
+  correlated report and the consolidated report was saved and verified,
+  the service prepares a bounded transcript entry for the originating chat.
+  The four newest entries per chat are kept in a private transcript directory
+  under `tempBase`. If transcript storage fails, the entry can still be read
+  by its originating chat from bounded service memory. That fallback does not
+  survive a service restart. The full reports remain in the existing SQLite history;
+  cancelled or expired requests do not produce report messages. This readback
+  channel cannot approve a review, dispatch a worker, or resume a model.
+- **Native host channel (development only):** Isolated execution remains the
+  default. With explicit native configuration and enrolled credentials, the
+  trusted OpenCode plugin can call the two bound reviewer tools over the local
+  review socket. The service rechecks the child, parent, location, and exact
+  permissions before each call. The channel does not expose approval or
+  dispatch. OpenCode requests have a five-second timeout, including prompt
+  acknowledgement so cleanup can proceed. Installer enrollment is separate.
+  After the initial drain, native shutdown allows up to eleven seconds for
+  acknowledgement, interruption, and local cleanup. The isolated shutdown
+  budget is unchanged.
+  Before activating on a shared host, verify that its launch credential is
+  not inherited by untrusted tools or subprocesses.
 - **Interrupted work:** Shutdown closes approval admission, gives active
   dispatch a short drain window, and cancels work that does not settle.
   A private marker is written before dispatch. After restart, the originating

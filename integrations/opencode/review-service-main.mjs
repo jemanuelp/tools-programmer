@@ -5,6 +5,10 @@ import { createGitHubChatResolver } from "./review-chat-resolver.mjs"
 import { createNativeReviewSelector } from "./review-native-selector.mjs"
 import { startConfiguredReviewService } from "./review-service-runtime.mjs"
 import { createReviewDispatchJournal } from "./review-dispatch-journal.mjs"
+import { createReviewTranscript } from "./review-transcript.mjs"
+import { createNativeReviewHost } from "./review-native-channel.mjs"
+import { createBoundReviewerTools } from "./review-chat-host.mjs"
+import { localReportStore } from "./review-results.mjs"
 
 export function allowsSystemdCredentialMode(directory, directoryStat, fileStat, mountInfo) {
   if (!/^\/run\/credentials\/[A-Za-z0-9_.@-]+\.service$/.test(directory) ||
@@ -55,8 +59,23 @@ export async function runSharedReviewService(config, credentialsDirectory) {
   if (!scratch.isDirectory() || scratch.uid !== process.getuid() || (scratch.mode & 0o077)) {
     throw new Error("Review worker state directory is not private")
   }
+  let transcript
+  try { transcript = createReviewTranscript(tempBase) }
+  catch { console.error("Review transcript storage unavailable; chat reports will be transient.") }
+  const nativeHost = config.executionMode === "native" ? (() => {
+    const storeFor = (context, pair) => localReportStore(context, pair, {
+      db: config.database, executable: config.executable,
+      env: { PATH: config.path, HOME: tempBase, TMPDIR: tempBase },
+    })
+    return createNativeReviewHost({ origin: chat?.origin, directory: chat?.directory, username: chat?.username,
+      password, model: config.model, secret: readServiceCredential(credentialsDirectory, "native-host-token"),
+      tools: createBoundReviewerTools({ checkout, storeFor }), storeFor })
+  })() : undefined
+  if (config.executionMode !== undefined && !["native", "isolated"].includes(config.executionMode)) {
+    throw Error("Unknown review execution mode")
+  }
   return startConfiguredReviewService({
-    ...config, modelKey, journal: createReviewDispatchJournal(tempBase),
+    ...config, modelKey, nativeHost, journal: createReviewDispatchJournal(tempBase), transcript,
     resolve: createGitHubChatResolver({ checkout, project, repository, token: githubToken }),
     select: createNativeReviewSelector({ origin: chat?.origin, directory: chat?.directory, username: chat?.username, password }),
   })

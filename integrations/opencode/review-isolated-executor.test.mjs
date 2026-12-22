@@ -8,11 +8,12 @@ import { tmpdir } from "node:os"
 import { setTimeout } from "node:timers/promises"
 import test from "node:test"
 import { startConfiguredReviewService } from "./review-service-runtime.mjs"
+import { createReviewTranscript } from "./review-transcript.mjs"
 
 function post(socketPath, path, value) {
-  const data = JSON.stringify(value)
+  const data = value === undefined ? "" : JSON.stringify(value)
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, path, method: "POST", headers: {
+    const req = request({ socketPath, path, method: value === undefined ? "GET" : "POST", headers: {
       "content-type": "application/json", "content-length": Buffer.byteLength(data),
     } }, res => {
       let body = ""
@@ -52,10 +53,17 @@ test("signed browser approval through the service launches real OpenCode and ret
     criteria: [{ id: "C1", description: "Review synthetic README evidence" }], runID: "fixture-run" }
   const reviewer = "v1fintech/issue-fit"
   const requests = [], failures = []
+  let rejectModel = false, rejectedCalls = 0
   const provider = createServer(async (req, res) => {
     try {
       let raw = ""
       for await (const bytes of req) raw += bytes
+      if (rejectModel) {
+        rejectedCalls++
+        res.writeHead(400, { "content-type": "application/json" })
+        res.end(JSON.stringify({ error: { message: "Fixture rejected the model request", type: "invalid_request_error" } }))
+        return
+      }
       const body = JSON.parse(raw)
       const tools = (body.tools ?? []).map(item => item.function.name).sort()
       if (tools.length) assert.deepEqual(tools, ["tools_programmer_review_diff", "tools_programmer_review_report"])
@@ -108,6 +116,7 @@ test("signed browser approval through the service launches real OpenCode and ret
       },
       checkout, database, executable, opencode, project: "fixture", repository: "example/fixture",
       model: "mock/fixture", path: process.env.PATH, tempBase: root,
+      transcript: createReviewTranscript(root),
       providers: { mock: { package: "@opencode/ai/providers/openai-compatible",
         settings: { baseURL: `http://127.0.0.1:${provider.address().port}/v1` },
         models: { fixture: { name: "Fixture" } } } },
@@ -145,6 +154,34 @@ test("signed browser approval through the service launches real OpenCode and ret
       assert.equal(report.complete, true)
       assert.equal(report.freshness, "current")
       assert.equal(report.sourceReportIDs.length, 1)
+      assert.deepEqual(await post(socketPath, `/progress/${session}`), [
+        200, { review: { pr: 1, phase: "finished", reportId: report.consolidatedReportID,
+          reviewers: [{ id: reviewer, state: "received" }] } },
+      ])
+      const [reportCode, reportBody] = await post(socketPath, `/reports/${session}`)
+      assert.equal(reportCode, 200)
+      assert.equal(reportBody.reports[0].id, report.consolidatedReportID)
+      assert.deepEqual(reportBody.reports[0].criteria, [{ id: "C1", status: "met", checks: [] }])
+      assert.deepEqual(await post(socketPath, "/reports/ses_other"), [200, { reports: [] }])
+      assert.deepEqual(createReviewTranscript(root).list(session), reportBody.reports)
+      rejectModel = true
+      const [, failedPending] = await post(socketPath, "/prepare", { session, pr: 2 })
+      const failedTarget = `http://127.0.0.1:${service.port}${new URL(failedPending.url).pathname}`
+      const failedForm = await fetch(failedTarget, { headers })
+      const failedCSRF = /name="csrf" value="([^"]+)"/.exec(await failedForm.text())[1]
+      const failedDecision = await fetch(failedTarget, {
+        method: "POST", headers: { ...headers, origin }, body: new URLSearchParams({ csrf: failedCSRF, action: "approve" }),
+      })
+      assert.equal(failedDecision.status, 200)
+      let failedProgress
+      for (let i = 0; i < 100; i++) {
+        const [, body] = await post(socketPath, `/progress/${session}`)
+        failedProgress = body.review
+        if (failedProgress.phase === "finished") break
+        await setTimeout(100)
+      }
+      assert.ok(rejectedCalls > 0)
+      assert.deepEqual(failedProgress, { pr: 2, phase: "finished", reviewers: [{ id: reviewer, state: "failed" }] })
     } finally { await service.close() }
   } finally {
     provider.closeAllConnections()

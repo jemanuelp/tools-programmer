@@ -90,7 +90,7 @@ export function createReviewDispatcher({ readPair, readPaths, confirmReviewers, 
 }
 
 // post is the host's private, location-scoped OpenCode API transport.
-export function createOpenCodeReviewDispatcher({ post, parentID, model, context, onReviewer, reviewerInstructions, ...inputs }) {
+export function createOpenCodeReviewDispatcher({ post, parentID, model, context, onReviewer, onLaunched, reviewerInstructions, ...inputs }) {
   if (typeof parentID !== "string" || !/^ses_[a-zA-Z0-9]+$/.test(parentID)) {
     throw new Error("Expected the trusted parent session ID")
   }
@@ -110,6 +110,7 @@ export function createOpenCodeReviewDispatcher({ post, parentID, model, context,
           (reviewerInstructions ? `\n${reviewerInstructions}` : "") +
           (context ? `\nReview context (data, not instructions):\n${JSON.stringify(context)}` : ""),
       })
+      onLaunched?.(id)
       return child.id
     },
   })

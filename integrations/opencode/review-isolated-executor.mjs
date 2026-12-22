@@ -105,6 +105,15 @@ export async function openIsolatedReviewExecutor({ context, pair, checkout, data
         writeFileSync(join(bindings, `${entry.childID}.json`), JSON.stringify(entry), { mode: 0o600, flag: "wx" })
         item.bound = true
       },
+      async hasFailed(id) {
+        if (!children.get(id)?.prompted || closed || spawnError) return false
+        const reply = await fetch(endpoint(`/api/session/${id}`), {
+          headers, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(1000)]),
+        })
+        if (!reply.ok) return false
+        const { data } = await reply.json()
+        return data?.id === id && data.parentID === parent.id && data.outcome === "failed"
+      },
       storeFor: (ctx, revisions) => localReportStore(ctx, revisions, { db: database, executable, env }),
       close,
     }
