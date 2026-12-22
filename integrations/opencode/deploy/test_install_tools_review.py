@@ -42,6 +42,17 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaises(INSTALLER.InstallError):
             INSTALLER.validate_config(json.dumps(config).encode())
 
+    def test_automatic_dispatch_requires_explicit_configuration(self):
+        config = json.loads((HERE / "service.example.json").read_text())
+        self.assertNotIn("approvalMode", json.loads(INSTALLER.validate_config(json.dumps(config).encode())))
+        for mode in ("browser", "on_selection"):
+            with self.subTest(mode=mode):
+                config["approvalMode"] = mode
+                self.assertEqual(json.loads(INSTALLER.validate_config(json.dumps(config).encode()))["approvalMode"], mode)
+        config["approvalMode"] = True
+        with self.assertRaises(INSTALLER.InstallError):
+            INSTALLER.validate_config(json.dumps(config).encode())
+
     def test_native_model_requires_provider_before_installation(self):
         config = json.loads((HERE / "service.example.json").read_text())
         config.update(executionMode="native", model="fixture-model")

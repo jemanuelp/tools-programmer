@@ -22,7 +22,7 @@ export async function registerSharedReviewTools(ctx, host) {
     }
     editor.add({
       name: requestName,
-      description: "Prepare a PR review and return the private user authorization link. This tool cannot authorize or launch reviewers.",
+      description: "Prepare a PR review and show the reviewer selector. The service policy determines whether submission starts the selected reviewers or requires separate browser approval.",
       input: { type: "object", properties: { pr: { type: "integer", minimum: 1 } }, required: ["pr"], additionalProperties: false },
       async execute(args, runtime) {
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "pr") ||

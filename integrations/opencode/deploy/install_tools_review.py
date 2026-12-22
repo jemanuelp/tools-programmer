@@ -42,10 +42,10 @@ def validate_config(data):
             raise ValueError()
         required = {"port", "origin", "issuer", "audience", "email", "chat",
                     "project", "repository", "checkout", "database", "model"}
-        if required - config.keys() or config.keys() - (required | FIXED.keys() | {"executionMode"}):
+        if required - config.keys() or config.keys() - (required | FIXED.keys() | {"executionMode", "approvalMode"}):
             raise ValueError()
         mode = config.get("executionMode", "isolated")
-        if mode not in ("isolated", "native"):
+        if mode not in ("isolated", "native") or config.get("approvalMode", "browser") not in ("browser", "on_selection"):
             raise ValueError()
         for key, value in FIXED.items():
             if key in config and config[key] != value:

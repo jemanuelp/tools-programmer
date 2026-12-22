@@ -12,9 +12,11 @@ const recentReportLimit = 4
 // The default executor must run outside the chat session. A trusted native
 // executor must instead attach to the exact originating session.
 export function createSharedReviewCoordinator({ origin, principal, resolve, select, openExecutor, openNativeExecutor,
-  ttlMs = 120_000, now = Date.now, journal, transcript, drainMs = 2000,
+  approvalMode = "browser", ttlMs = 120_000, now = Date.now, journal, transcript, drainMs = 2000,
   cancelMs = openNativeExecutor ? nativeCancellationBudgetMs : 6000 }) {
   if (new URL(origin).protocol !== "https:" || typeof principal !== "string" || !principal ||
+      !["browser", "on_selection"].includes(approvalMode) ||
+      (approvalMode === "on_selection" && ![journal?.read, journal?.write, journal?.clear].every(fn => typeof fn === "function")) ||
       !Number.isSafeInteger(ttlMs) || ttlMs < 1 ||
       ![drainMs, cancelMs].every(ms => Number.isSafeInteger(ms) && ms >= 0) ||
       ![resolve, select, openNativeExecutor ?? openExecutor, now].every(value => typeof value === "function")) {
@@ -159,10 +161,25 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
       // A previously durable running marker is deliberately left uncertain.
       value = { status: "unverified" }
     }
-    grant.entry.value = value
+    grant.entry.value = approvalMode === "on_selection" ? { ...value, trigger: "automatic_selection" } : value
     for (const [id, state] of grant.entry.reviewers) {
       if (state === "started" || state === "waiting") grant.entry.reviewers.set(id, "unverified")
     }
+  }
+
+  function start(grant) {
+    journal?.write(grant.input.session, { status: "running" })
+    if (grant.id) grants.delete(grant.id)
+    grant.entry.value = approvalMode === "on_selection"
+      ? { status: "running", trigger: "automatic_selection" } : { status: "running" }
+    const started = structuredClone(grant.entry.value)
+    const job = { grant, controller: new AbortController() }
+    jobs.add(job)
+    job.done = dispatch(grant, job).then(
+      result => finish(grant, job.controller.signal.aborted ? { status: "unverified" } : result),
+      () => finish(grant, { status: "unverified" }),
+    ).finally(() => jobs.delete(job))
+    return started
   }
 
   async function settlesWithin(promises, ms) {
@@ -242,6 +259,9 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
           if (prior.pr === pr && prior.value.status === "awaiting_approval") return structuredClone(prior.value)
           throw new Error("A review is already pending")
         }
+        if (approvalMode === "on_selection" && journal.read(session)) {
+          throw new Error("Previous review execution could not be verified")
+        }
         if (!prior && sessions.size >= 256) {
           const removable = [...sessions].find(([, entry]) => !active(entry.value.status))
           if (!removable) throw new Error("Review coordinator is busy")
@@ -268,10 +288,12 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
           const eligible = new Set([...plan.recommended, ...plan.optional].map(({ id }) => id))
           if (!Array.isArray(selected) || !selected.length || new Set(selected).size !== selected.length ||
               selected.some(id => !eligible.has(id))) throw new Error("Invalid reviewer selection")
-          const id = randomUUID()
           const input = { session, pr, base: plan.pair.base, head: plan.pair.candidate, reviewers: [...selected] }
           for (const id of selected) entry.reviewers.set(id, "waiting")
-          grants.set(id, { input, resolved, plan, entry, deadline: now() + ttlMs })
+          const grant = { input, resolved, plan, entry }
+          if (approvalMode === "on_selection") return start(grant)
+          const id = randomUUID()
+          grants.set(id, { ...grant, id, deadline: now() + ttlMs })
           entry.value = { status: "awaiting_approval", url: new URL(`/approval/${id}`, origin).href }
           return structuredClone(entry.value)
         } catch (error) {
@@ -289,15 +311,7 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
         if (!grant) throw new Error("Approval unavailable")
         if (action === "cancel") return closeGrant(id, grant, { status: "cancelled" })
         if (action !== "approve") throw new Error("Invalid approval action")
-        journal?.write(grant.input.session, { status: "running" })
-        closeGrant(id, grant, { status: "running" })
-        const job = { grant, controller: new AbortController() }
-        jobs.add(job)
-        // Acknowledge the browser immediately; report collection can take minutes.
-        job.done = dispatch(grant, job).then(
-          result => finish(grant, job.controller.signal.aborted ? { status: "unverified" } : result),
-          () => finish(grant, { status: "unverified" }),
-        ).finally(() => jobs.delete(job))
+        start(grant)
       },
     },
   }

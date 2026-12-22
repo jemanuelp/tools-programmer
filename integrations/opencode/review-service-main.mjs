@@ -52,7 +52,8 @@ export async function runSharedReviewService(config, credentialsDirectory) {
   const modelKey = readServiceCredential(credentialsDirectory, "model-key", true)
   const githubToken = readServiceCredential(credentialsDirectory, "github-read-token", true)
   const password = readServiceCredential(credentialsDirectory, "chat-password")
-  const { checkout, project, repository, tempBase, chat } = config
+  const { checkout, project, repository, tempBase, chat, approvalMode = "browser" } = config
+  if (!["browser", "on_selection"].includes(approvalMode)) throw Error("Unknown review approval mode")
   if (typeof tempBase !== "string" || !isAbsolute(tempBase)) throw new Error("Invalid service state directory")
   mkdirSync(tempBase, { recursive: true, mode: 0o700 })
   const scratch = lstatSync(tempBase)
@@ -77,7 +78,7 @@ export async function runSharedReviewService(config, credentialsDirectory) {
   return startConfiguredReviewService({
     ...config, modelKey, nativeHost, journal: createReviewDispatchJournal(tempBase), transcript,
     resolve: createGitHubChatResolver({ checkout, project, repository, token: githubToken }),
-    select: createNativeReviewSelector({ origin: chat?.origin, directory: chat?.directory, username: chat?.username, password }),
+    select: createNativeReviewSelector({ origin: chat?.origin, directory: chat?.directory, username: chat?.username, password, approvalMode }),
   })
 }
 
