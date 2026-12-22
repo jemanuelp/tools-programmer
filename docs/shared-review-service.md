@@ -155,6 +155,9 @@ Do not run it as part of an isolated fixture test or baseline sync.
   owner UI reads a bounded snapshot of the displayed session; it does not
   insert chat messages, resume a model, or change reviewer authority. Reloading
   reads the latest snapshot retained by the same running review service.
+  If the linked issue has no usable `Acceptance criteria` list, the chat tool
+  identifies the issue and explains what to add before retrying. No reviewer
+  selection or launch occurs in that case.
   Receipt progress is provisional: a reviewer whose report is excluded as
   ambiguous at consolidation is shown as unverified.
   If the consolidated report cannot be saved or verified, the snapshot carries
