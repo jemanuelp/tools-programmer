@@ -157,6 +157,8 @@ Do not run it as part of an isolated fixture test or baseline sync.
   reads the latest snapshot retained by the same running review service.
   Receipt progress is provisional: a reviewer whose report is excluded as
   ambiguous at consolidation is shown as unverified.
+  If the consolidated report cannot be saved or verified, the snapshot carries
+  `reportUnavailable: true` without discarding reviewer receipts.
   This transient progress is not report history and is not restored by a
   review-service restart.
 - **Report messages:** When at least one selected reviewer delivered a

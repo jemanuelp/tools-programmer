@@ -158,6 +158,35 @@ test("a verified report is visible while final write is pending, with no other r
   }
 })
 
+test("final progress exposes an unavailable consolidated report without hiding the reviewer receipt", async () => {
+  const f = fixture({ openExecutor: async ({ context }) => ({
+    parentID: "ses_isolated", onReviewer() {}, close() {},
+    async post(path, body) {
+      if (path === "/api/session") return { data: { id: "ses_child", parentID: body.parentID, agent: body.agent } }
+    },
+    storeFor: () => ({
+      list: () => [{ id: 1, report: {
+        version: 1, project: context.project, pr: context.pr, issue: context.issue,
+        effective_base_sha: original.base, candidate_sha: original.candidate,
+        criteria: [{ id: "C1", status: "met", evidence: [`tp-review://runs/${context.runID}/agents/${fit}`, "fixture:checked"] }],
+      } }],
+      save() { throw Error("Consolidated report storage unavailable") },
+    }),
+  }) })
+  try {
+    const pending = await f.chat.prepare(74, session)
+    await f.approval.decide(new URL(pending.url).pathname.split("/").at(-1), human, "approve")
+    await setImmediate()
+    assert.equal(f.chat.status(session).reportUnavailable, true)
+    assert.deepEqual(f.chat.progress(session), {
+      pr: 74, phase: "finished", reportUnavailable: true, reviewers: [{ id: fit, state: "received" }],
+    })
+    assert.deepEqual(f.chat.reports(session), [])
+  } finally {
+    await f.close()
+  }
+})
+
 test("final progress stops counting a receipt once its reports become ambiguous", { timeout: 4000 }, async () => {
   const risk = "review/risk"
   let saved

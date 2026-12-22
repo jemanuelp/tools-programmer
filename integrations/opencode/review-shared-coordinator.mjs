@@ -221,6 +221,7 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
           ? status : "finished"
         const reportId = entry.value.report?.sourceReportIDs?.length ? entry.value.report.consolidatedReportID : undefined
         return { pr: entry.pr, phase, reviewers: [...entry.reviewers].map(([id, state]) => ({ id, state })),
+          ...(entry.value.reportUnavailable === true ? { reportUnavailable: true } : {}),
           ...(reportId === undefined ? {} : { reportId }) }
       },
       status(session) {
