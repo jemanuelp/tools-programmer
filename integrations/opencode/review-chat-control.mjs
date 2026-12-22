@@ -1,3 +1,5 @@
+import { MissingReviewAcceptanceCriteria } from "./review-chat-resolver.mjs"
+
 const maxBody = 4096
 
 // Mount only on a Unix socket restricted to the desktop account. Its callers
@@ -65,7 +67,11 @@ export function createReviewChatControl(chat, nativeChannel) {
     try {
       const result = prepare ? await chat.prepare(input.pr, input.session) : await chat.status(input.session)
       return reply(200, result ?? { status: "idle" })
-    } catch {
+    } catch (error) {
+      if (prepare && error instanceof MissingReviewAcceptanceCriteria &&
+          Number.isSafeInteger(error.issue) && error.issue >= 1 && error.issue <= 2147483647) {
+        return reply(409, { reason: "missing_acceptance_criteria", issue: error.issue })
+      }
       return reply(409, { error: "Review request unavailable." })
     }
   }

@@ -10,6 +10,7 @@ import { setTimeout } from "node:timers/promises"
 import test from "node:test"
 import { startSharedReviewService } from "./review-shared-service.mjs"
 import { callReviewMCP } from "./review-chat-mcp.mjs"
+import { createGitHubChatResolver } from "./review-chat-resolver.mjs"
 
 const exec = promisify(execFile)
 const origin = "https://review.example.test"
@@ -103,6 +104,47 @@ test("a signed browser approval dispatches a synthetic subprocess and returns st
   assert.deepEqual(calls[2], { stage: "closed" })
   await service.close()
   await assert.rejects(lstat(socketPath), { code: "ENOENT" })
+})
+
+test("MCP explains missing acceptance criteria while keeping unexpected prepare errors private", {
+  skip: !process.env.TOOLS_PROGRAMMER_TEST_BINARY,
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), "tp-review-diagnostic-"))
+  const socketPath = join(dir, "control.sock")
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const git = async (...args) => (await exec("git", args, { cwd: dir })).stdout.trim()
+  await git("init", "-q")
+  await git("remote", "add", "origin", "https://github.com/owner/repo.git")
+  await git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+    "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture", "--allow-empty")
+  const sha = await git("rev-parse", "HEAD")
+  const resolve = createGitHubChatResolver({ checkout: dir, project: "fixture", repository: "owner/repo",
+    async read(path) {
+      if (path.endsWith("/pulls/74")) return {
+        number: 74, body: "Closes #80", base: { repo: { full_name: "owner/repo" }, sha }, head: { sha },
+      }
+      if (path.endsWith("/issues/80")) return {
+        number: 80, repository_url: "https://api.github.com/repos/owner/repo", body: "No criteria yet.",
+      }
+      throw Error("internal-only fixture")
+    },
+  })
+  let selections = 0, launches = 0
+  const service = await startSharedReviewService({ socketPath, port: 0, origin, issuer, audience, email,
+    loadKeys: async () => [], resolve,
+    select: async () => { selections++; return [reviewer] },
+    openExecutor: async () => { launches++; throw Error("Unexpected dispatch") },
+  })
+  t.after(() => service.close())
+  const call = (method, args) => callReviewMCP(process.env.TOOLS_PROGRAMMER_TEST_BINARY,
+    socketPath, session, method, args, 5000)
+  assert.deepEqual(await call("review_prepare", { pr: 74 }), {
+    status: "preparation_unavailable", reason: "missing_acceptance_criteria", issue: 80,
+    message: "Add an Acceptance criteria heading and at least one list item to issue #80, then retry.",
+  })
+  await assert.rejects(call("review_prepare", { pr: 75 }), { message: "Shared review MCP request unavailable" })
+  assert.deepEqual(await call("review_status", {}), { status: "idle" })
+  assert.deepEqual({ selections, launches }, { selections: 0, launches: 0 })
 })
 
 test("startup refuses an occupied control path without replacing it", async () => {

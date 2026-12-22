@@ -8,6 +8,13 @@ const slugPattern = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/
 const shaPattern = /^[a-f0-9]{40}$/
 const github = "https://api.github.com"
 
+export class MissingReviewAcceptanceCriteria extends Error {
+  constructor(issue) {
+    super("Review issue acceptance criteria unavailable")
+    this.issue = issue
+  }
+}
+
 const gitEnv = () => ({ PATH: process.env.PATH, LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" })
 
@@ -120,7 +127,7 @@ export function createGitHubChatResolver({ checkout, project, repository, token,
       throw new Error("Review issue identity unavailable")
     }
     const criteria = parseCriteria(issue.body)
-    if (!criteria.length) throw new Error("Review issue acceptance criteria unavailable")
+    if (!criteria.length) throw new MissingReviewAcceptanceCriteria(first.issue)
     const criteriaRevision = createHash("sha256").update(JSON.stringify(criteria)).digest("hex")
     let fresh = true
     return {

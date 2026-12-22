@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -50,10 +51,28 @@ func ServeChatReview(ctx context.Context, in io.ReadCloser, out io.WriteCloser, 
 			return nil, errors.New("shared review service unavailable")
 		}
 		defer res.Body.Close()
+		const limit = 256 << 10
 		if res.StatusCode != http.StatusOK {
+			if path == "/prepare" && res.StatusCode == http.StatusConflict {
+				// Rebuild only the recognized diagnostic; never forward arbitrary socket error text.
+				var failure struct {
+					Reason string
+					Issue  int
+				}
+				b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+				if err == nil && len(b) <= limit && json.Unmarshal(b, &failure) == nil &&
+					failure.Reason == "missing_acceptance_criteria" && failure.Issue >= 1 && failure.Issue <= 2147483647 {
+					return json.Marshal(map[string]any{
+						"status": "preparation_unavailable",
+						"reason": failure.Reason,
+						"issue":  failure.Issue,
+						"message": fmt.Sprintf("Add an Acceptance criteria heading and at least one list item to issue #%d, then retry.",
+							failure.Issue),
+					})
+				}
+			}
 			return nil, errors.New("shared review request unavailable")
 		}
-		const limit = 256 << 10
 		b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 		var reply struct{ Status string }
 		if err != nil || len(b) > limit || json.Unmarshal(b, &reply) != nil || reply.Status == "" {
