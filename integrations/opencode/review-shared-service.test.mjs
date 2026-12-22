@@ -147,6 +147,48 @@ test("MCP explains missing acceptance criteria while keeping unexpected prepare 
   assert.deepEqual({ selections, launches }, { selections: 0, launches: 0 })
 })
 
+test("a synthetic chat request can run on selection without a browser approval link", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "tp-review-auto-"))
+  const socketPath = join(dir, "control.sock")
+  const entries = new Map()
+  const launched = []
+  let submit, presented, completed
+  const selection = new Promise(resolve => { submit = resolve })
+  const shown = new Promise(resolve => { presented = resolve })
+  const closed = new Promise(resolve => { completed = resolve })
+  const service = await startSharedReviewService({ socketPath, port: 0, origin, issuer, audience, email,
+    approvalMode: "on_selection", loadKeys: async () => [],
+    journal: { read: id => entries.get(id), write: (id, value) => entries.set(id, value), clear: id => entries.delete(id) },
+    resolve: async pr => ({
+      context: { pr, project: "fixture", issue: "owner/repo#1", criteria: [{ id: "C1" }] },
+      readPair: () => pair, readPaths: () => ["README.md"], checkCheckout: () => true,
+    }),
+    select() { presented(); return selection },
+    async openExecutor() {
+      return {
+        parentID: "ses_worker", onReviewer() {}, close() { completed() },
+        async post(path, input) {
+          if (path === "/api/session") {
+            launched.push(input.agent)
+            return { data: { id: "ses_child", parentID: input.parentID, agent: input.agent } }
+          }
+        },
+      }
+    },
+  })
+  t.after(async () => { submit(null); await service.close(); await rm(dir, { recursive: true, force: true }) })
+  const pending = post(socketPath, "/prepare", { session, pr: 74 })
+  await shown
+  assert.deepEqual(launched, [])
+  submit([reviewer])
+  assert.deepEqual(await pending, [200, { status: "running", trigger: "automatic_selection" }])
+  await closed
+  assert.deepEqual(await post(socketPath, "/status", { session }), [200, {
+    status: "launched", trigger: "automatic_selection", selected: [reviewer], launched: [reviewer],
+  }])
+  assert.deepEqual(launched, [reviewer])
+})
+
 test("startup refuses an occupied control path without replacing it", async () => {
   const dir = await mkdtemp(join(tmpdir(), "tp-review-control-occupied-"))
   try {

@@ -2,11 +2,12 @@ import { isAbsolute } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
 // This adapter only presents and reads a selection in the user's existing
-// chat. No response from this backend can authorize dispatch.
+// chat. The coordinator applies the configured dispatch policy.
 export function createNativeReviewSelector({ origin, directory, username, password,
-  timeoutMs = 120_000, fetcher = fetch }) {
+  approvalMode = "browser", timeoutMs = 120_000, fetcher = fetch }) {
   const endpoint = new URL(origin)
-  if (endpoint.origin !== origin || endpoint.hostname !== "127.0.0.1" || endpoint.protocol !== "http:" ||
+  if (!["browser", "on_selection"].includes(approvalMode) ||
+      endpoint.origin !== origin || endpoint.hostname !== "127.0.0.1" || endpoint.protocol !== "http:" ||
       !endpoint.port || typeof directory !== "string" || !isAbsolute(directory) ||
       typeof username !== "string" || !username || username.includes(":") ||
       typeof password !== "string" || !password ||
@@ -52,10 +53,13 @@ export function createNativeReviewSelector({ origin, directory, username, passwo
     if (!allowed.size) return null
     const excluded = plan.doNotRun.map(({ id, reason }) => `${id}: ${reason}`).join("\n")
     const forms = `${sessionPath}/form`
+    const notice = approvalMode === "on_selection"
+      ? "Submitting this form starts the selected reviewers automatically."
+      : "A separate browser approval is required to launch."
     const form = await request(forms, {
       title: `Review PR #${pr}`,
       fields: [{ key: "reviewers", type: "multiselect", title: "Select reviewers",
-        description: `Base: ${plan.pair.base}\nCandidate: ${plan.pair.candidate}\nDo not run:\n${excluded || "(none)"}\nA separate browser approval is required to launch.`,
+        description: `Base: ${plan.pair.base}\nCandidate: ${plan.pair.candidate}\nDo not run:\n${excluded || "(none)"}\n${notice}`,
         options, required: true, minItems: 1, custom: false }],
     })
     if (form?.sessionID !== session || typeof form.id !== "string" || !/^frm_[a-zA-Z0-9]{1,120}$/.test(form.id)) {

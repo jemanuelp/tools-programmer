@@ -72,6 +72,14 @@ in memory and does not write or replace existing configuration. The parent
 the shared tool registration module. Do not point the global configuration at a
 development worktree for a permanent service.
 
+The service's `approvalMode` defaults to `"browser"`. The explicit
+`"on_selection"` setting starts only the selected reviewers when the selector
+is submitted, without issuing a browser approval link. This is automatic
+dispatch, not verified human approval: a programmatic form response may also
+start a review and send the diff to the configured model provider. The mode
+does not change `executionMode`. Cancellation, revision and checkout checks
+still apply; an uncertain previous run blocks automatic retry for that session.
+
 To prepare a disposable configuration candidate from an existing V2
 configuration, use `tools-programmer integration prepare-review INPUT OUTPUT
 PLUGIN_DIR SOCKET` with absolute paths. `OUTPUT` must not exist. The command

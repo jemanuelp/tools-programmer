@@ -90,7 +90,7 @@ func ServeChatReview(ctx context.Context, in io.ReadCloser, out io.WriteCloser, 
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
 	}
-	mcp.AddTool(s, &mcp.Tool{Name: "review_prepare", Description: "Prepare a review; human browser approval is required."},
+	mcp.AddTool(s, &mcp.Tool{Name: "review_prepare", Description: "Prepare a PR review and show the reviewer selector. Browser approval is required by default. When automatic dispatch is enabled, submitting the selection starts the selected reviewers."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in prepareInput) (*mcp.CallToolResult, any, error) {
 			if in.PR < 1 || in.PR > 2147483647 {
 				return nil, nil, errors.New("invalid PR number")

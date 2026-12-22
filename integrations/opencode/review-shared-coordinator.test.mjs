@@ -34,6 +34,65 @@ function fixture(options = {}) {
   return { ...coordinator, calls, drift: () => { live = { ...original, candidate: "c".repeat(40) } } }
 }
 
+function memoryJournal() {
+  const entries = new Map()
+  return {
+    read: session => entries.get(session),
+    write: (session, value) => entries.set(session, value),
+    clear: session => entries.delete(session),
+  }
+}
+
+test("automatic mode starts only selected reviewers after submission without issuing a browser grant", async () => {
+  let submit, presented
+  const answer = new Promise(resolve => { submit = resolve })
+  const selecting = new Promise(resolve => { presented = resolve })
+  const f = fixture({ approvalMode: "on_selection", journal: memoryJournal(), select: () => { presented(); return answer } })
+  try {
+    const preparing = f.chat.prepare(74, session)
+    await selecting
+    assert.deepEqual(f.calls, [])
+    await assert.rejects(f.chat.prepare(74, session), /already pending/)
+    submit([fit])
+    assert.deepEqual(await preparing, { status: "running", trigger: "automatic_selection" })
+    assert.equal(f.chat.status("ses_other"), null)
+    await setImmediate()
+    assert.deepEqual(f.chat.status(session), {
+      status: "launched", trigger: "automatic_selection", selected: [fit], launched: [fit],
+    })
+    assert.deepEqual(f.calls.filter(([path]) => path === "/api/session").map(([, body]) => body.agent), [fit])
+  } finally {
+    submit(null)
+    await f.close()
+  }
+})
+
+test("automatic mode does not launch on cancellation, stale revisions, or an uncertain prior run", async () => {
+  for (const scenario of ["cancelled", "stale", "unverified"]) {
+    const journal = memoryJournal()
+    let selections = 0
+    const f = fixture({ approvalMode: "on_selection", journal, select() {
+      selections++
+      if (scenario === "stale") f.drift()
+      return scenario === "cancelled" ? null : [fit]
+    } })
+    try {
+      if (scenario === "unverified") {
+        journal.write(session, { status: "running" })
+        await assert.rejects(f.chat.prepare(74, session), /could not be verified/)
+        assert.equal(selections, 0)
+      } else {
+        await f.chat.prepare(74, session)
+        await setImmediate()
+        assert.equal(f.chat.status(session).status, scenario)
+      }
+      assert.deepEqual(f.calls, [])
+    } finally {
+      await f.close()
+    }
+  }
+})
+
 test("native dispatch opens only after approval and requires the originating parent", async () => {
   for (const parentID of [session, "ses_wrong"]) {
     const calls = []
