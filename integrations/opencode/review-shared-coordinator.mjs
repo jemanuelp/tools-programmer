@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { createOpenCodeReviewDispatcher, reviewPlan } from "./review-dispatch.mjs"
 import { finishReview } from "./review-results.mjs"
 import { reviewTranscriptMessage } from "./review-transcript.mjs"
+import { nativeCancellationBudgetMs } from "./review-native-timing.mjs"
 
 const samePair = (a, b) => a?.base === b?.base && a?.candidate === b?.candidate
 const active = state => ["selecting", "awaiting_approval", "running"].includes(state)
@@ -11,7 +12,8 @@ const recentReportLimit = 4
 // The default executor must run outside the chat session. A trusted native
 // executor must instead attach to the exact originating session.
 export function createSharedReviewCoordinator({ origin, principal, resolve, select, openExecutor, openNativeExecutor,
-  ttlMs = 120_000, now = Date.now, journal, transcript, drainMs = 2000, cancelMs = 6000 }) {
+  ttlMs = 120_000, now = Date.now, journal, transcript, drainMs = 2000,
+  cancelMs = openNativeExecutor ? nativeCancellationBudgetMs : 6000 }) {
   if (new URL(origin).protocol !== "https:" || typeof principal !== "string" || !principal ||
       !Number.isSafeInteger(ttlMs) || ttlMs < 1 ||
       ![drainMs, cancelMs].every(ms => Number.isSafeInteger(ms) && ms >= 0) ||
@@ -133,6 +135,10 @@ export function createSharedReviewCoordinator({ origin, principal, resolve, sele
           onFailed: id => mark(id, "failed"),
           includeProgress: true, checkFreshnessWhileWaiting: false, signal,
         })
+        const received = new Set(report.progress.received.map(({ reviewer }) => reviewer))
+        for (const [id, state] of grant.entry.reviewers) {
+          if (state === "received" && !received.has(id)) mark(id, "unverified")
+        }
         return { ...summary, report }
       } catch {
         return { ...summary, reportUnavailable: true }

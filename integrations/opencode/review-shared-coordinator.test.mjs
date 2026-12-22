@@ -158,6 +158,61 @@ test("a verified report is visible while final write is pending, with no other r
   }
 })
 
+test("final progress stops counting a receipt once its reports become ambiguous", { timeout: 4000 }, async () => {
+  const risk = "review/risk"
+  let saved
+  const saving = new Promise(resolve => { saved = resolve })
+  const f = fixture({
+    select: () => [fit, risk],
+    openExecutor: ({ context, pair }) => {
+      const report = id => ({
+        version: 1, ...context, effective_base_sha: pair.base, candidate_sha: pair.candidate,
+        criteria: [{ id: "C1", status: "met", checks: [],
+          evidence: [`tp-review://runs/${context.runID}/agents/${id}`, "fixture:checked"] }],
+      })
+      const rows = [{ id: 1, report: report(fit) }]
+      let reads = 0
+      return {
+        parentID: "ses_isolated", onReviewer() {}, close() {},
+        async post(path, body) {
+          if (path === "/api/session") return { data: {
+            id: body.agent === fit ? "ses_fit" : "ses_risk", parentID: body.parentID, agent: body.agent,
+          } }
+        },
+        storeFor: () => ({
+          list() {
+            if (++reads === 2) {
+              assert.equal(f.chat.progress(session).reviewers.find(({ id }) => id === fit).state, "received")
+              rows.push({ id: 2, report: report(fit) }, { id: 3, report: report(risk) })
+            }
+            return [...rows]
+          },
+          save(report) {
+            const row = { id: 4, report }
+            rows.push(row)
+            saved()
+            return row
+          },
+        }),
+      }
+    },
+  })
+  try {
+    const pending = await f.chat.prepare(74, session)
+    await f.approval.decide(new URL(pending.url).pathname.split("/").at(-1), human, "approve")
+    await saving
+    await f.close()
+    const { report } = f.chat.status(session)
+    assert.deepEqual(report.ambiguous, [fit])
+    assert.deepEqual(report.sourceReportIDs, [3])
+    assert.deepEqual(f.chat.progress(session).reviewers, [
+      { id: fit, state: "unverified" }, { id: risk, state: "received" },
+    ])
+  } finally {
+    await f.close()
+  }
+})
+
 test("a known launch failure never looks like report success", async () => {
   const f = fixture({ openExecutor: async () => ({
     parentID: "ses_isolated", onReviewer() {}, close() {},

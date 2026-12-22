@@ -1,6 +1,8 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { setTimeout as delay } from "node:timers/promises"
 import { createNativeReviewHost, createNativeToolChannel } from "./review-native-channel.mjs"
+import { createSharedReviewCoordinator } from "./review-shared-coordinator.mjs"
 
 test("native reviewer tools require the enrolled host and an active matching child", async () => {
   const calls = []
@@ -25,6 +27,52 @@ test("native reviewer tools require the enrolled host and an active matching chi
   await channel.release(entry.childID)
   await assert.rejects(channel.execute("tools_programmer_review_diff", call))
   assert.equal(calls.length, 1)
+})
+
+test("native shutdown waits for a slow but timely child interruption after prompt timeout", { timeout: 14000 }, async () => {
+  const parentID = "ses_parent", childID = "ses_child", directory = "/fixture"
+  const agent = "v1fintech/issue-fit", principal = "owner@example.test"
+  const pair = { base: "a".repeat(40), candidate: "b".repeat(40) }
+  let child, sent
+  const submitted = new Promise(resolve => { sent = resolve })
+  const events = []
+  const { openNativeExecutor } = createNativeReviewHost({
+    origin: "http://127.0.0.1:12345", directory, username: "fixture", password: "synthetic",
+    secret: "a".repeat(64), model: "fixture/model",
+    tools: { tools: [], onReviewer() {}, releaseReviewer: id => events.push(`release:${id}`) },
+    async fetcher(url, options) {
+      const path = url.pathname
+      if (path.endsWith("/prompt")) return new Promise((_, reject) => {
+        options.signal.addEventListener("abort", () => {
+          events.push(options.signal.reason.name)
+          reject(options.signal.reason)
+        }, { once: true })
+        sent()
+      })
+      if (path.endsWith("/interrupt")) {
+        await delay(4200, undefined, { signal: options.signal })
+        events.push(path)
+        return new Response(JSON.stringify({ data: { interrupted: true } }))
+      }
+      const data = path === "/api/session"
+        ? child = { ...JSON.parse(options.body), id: childID, location: { directory } }
+        : path === `/api/session/${childID}` ? child : { id: parentID, location: { directory } }
+      return new Response(JSON.stringify({ data }))
+    },
+  })
+  const coordinator = createSharedReviewCoordinator({
+    origin: "https://fixture.test", principal, openNativeExecutor, select: () => [agent],
+    resolve: pr => ({
+      context: { project: "fixture", issue: "owner/repo#1", pr, criteria: [{ id: "C1" }] },
+      readPair: () => pair, readPaths: () => ["README.md"], checkCheckout: () => true,
+    }),
+  })
+  const pending = await coordinator.chat.prepare(74, parentID)
+  await coordinator.approval.decide(new URL(pending.url).pathname.split("/").at(-1), principal, "approve")
+  await submitted
+  await coordinator.close()
+  assert.deepEqual(events, [`release:${childID}`, "TimeoutError", `/api/session/${childID}/interrupt`])
+  assert.deepEqual(coordinator.chat.status(parentID), { status: "unverified" })
 })
 
 test("prompt acknowledgement times out and cleanup interrupts only the bound child", { timeout: 8000 }, async () => {

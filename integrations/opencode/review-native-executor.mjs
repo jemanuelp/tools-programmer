@@ -24,7 +24,7 @@ export async function openNativeReviewExecutor({
   if (parent?.id !== parentID || parent.location?.directory !== directory) {
     throw Error("Native review parent location mismatch")
   }
-  const remaining = new Set(reviewers), children = new Map()
+  const remaining = new Set(reviewers), children = new Map(), creations = new Set()
   const approvedPair = structuredClone(pair), approvedContext = structuredClone(context)
   let closing
   function assertOpen() {
@@ -42,15 +42,25 @@ export async function openNativeReviewExecutor({
       if (path === "/api/session") {
         const { agent, title } = body
         if (body.parentID !== parentID || !remaining.delete(agent)) throw Error("Reviewer was not selected or already attempted")
-        const response = await post(path, { parentID, agent, title, model, permissions: nativeReviewerPermissions() })
-        const child = response?.data
-        assertOpen()
-        if (typeof child?.id !== "string" || !session.test(child.id) || child.id === parentID ||
-            children.has(child.id) || !matches(child, child.id, agent)) {
-          throw Error("Native child creation readback mismatch")
+        const creation = Promise.resolve().then(async () => {
+          assertOpen()
+          const response = await post(path, { parentID, agent, title, model, permissions: nativeReviewerPermissions() })
+          const child = response?.data
+          if (typeof child?.id !== "string" || !session.test(child.id) || child.id === parentID ||
+              children.has(child.id) || !matches(child, child.id, agent)) {
+            throw Error("Native child creation readback mismatch")
+          }
+          // A verified child must be known to cleanup even if creation races cancellation.
+          children.set(child.id, { agent, bound: false, binding: false, prompted: false })
+          assertOpen()
+          return response
+        })
+        creations.add(creation)
+        try {
+          return await creation
+        } finally {
+          creations.delete(creation)
         }
-        children.set(child.id, { agent, bound: false, binding: false, prompted: false })
-        return response
       }
       const id = /^\/api\/session\/(ses_[a-zA-Z0-9]{1,120})\/prompt$/.exec(path)?.[1]
       const child = children.get(id)
@@ -84,7 +94,7 @@ export async function openNativeReviewExecutor({
     },
     close() {
       closing ??= Promise.resolve().then(async () => {
-        const results = await Promise.allSettled([...children].map(async ([id, child]) => {
+        const cleanup = async ([id, child]) => {
           await Promise.allSettled([child.binding])
           try {
             await release(id)
@@ -95,7 +105,12 @@ export async function openNativeReviewExecutor({
               await interrupt(id)
             }
           }
-        }))
+        }
+        const known = new Set(children.keys())
+        const active = Promise.allSettled([...children].map(cleanup))
+        await Promise.allSettled(creations)
+        const late = Promise.allSettled([...children].filter(([id]) => !known.has(id)).map(cleanup))
+        const results = (await Promise.all([active, late])).flat()
         if (results.some(item => item.status === "rejected")) throw Error("Native reviewer cleanup could not be confirmed")
       })
       return closing
