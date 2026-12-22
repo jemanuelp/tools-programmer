@@ -1,0 +1,19 @@
+{
+  "name": "tools-programmer-opencode-v2-candidate",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test *.test.mjs"
+  },
+  "dependencies": {
+    "@opencode/client": "2.2.5",
+    "@opencode/plugin": "2.2.5"
+  },
+  "devDependencies": {
+    "@types/json-schema": "7.0.15",
+    "@types/node": "24.10.1",
+    "typescript": "5.9.3"
+  }
+}
