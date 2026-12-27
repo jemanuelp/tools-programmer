@@ -42,7 +42,9 @@ def validate_config(data):
             raise ValueError()
         required = {"port", "origin", "issuer", "audience", "email", "chat",
                     "project", "repository", "checkout", "database", "model"}
-        if required - config.keys() or config.keys() - (required | FIXED.keys() | {"executionMode", "approvalMode"}):
+        if required - config.keys() or config.keys() - (required | FIXED.keys() | {"executionMode", "approvalMode", "nativePersistence"}):
+            raise ValueError()
+        if type(config.get("nativePersistence", False)) is not bool:
             raise ValueError()
         mode = config.get("executionMode", "isolated")
         if mode not in ("isolated", "native") or config.get("approvalMode", "browser") not in ("browser", "on_selection"):

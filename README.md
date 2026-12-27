@@ -129,7 +129,7 @@ For projects without a repository-wide binding, authorization verifies origin an
 
 All checkouts share the project's single expected Git tuple, GitHub binding and issue/activity/review/approval history. Authorization never changes Git configuration, the primary path or existing operations. Activity discovery recognizes all authorized roots and still rejects ambiguity between different projects; multiple roots of one project count as one match. Revocation removes future matching, not past activity. Each real checkout-set change advances `checkout_revision`, permanently staling old approval plans, including revoke/re-authorize cycles; no-ops do not. Replan and obtain fresh apply authorization. Existing unresolved intents remain preserved for read-only reconciliation. `project check` detects policy changes during its inspection but does not lock a later external `git commit`; run it immediately before each commit as usual.
 
-`checkouts` and `check` are read-only and require current schema v10 state. An ordinary writable command such as `project list` performs the additive migration without granting new checkout access. MCP must use the same migrated database.
+`checkouts`, `check`, and MCP can use existing schema v10 or v11 state. The OpenCode-owned review commands require schema v11. An ordinary writable command such as `project list` performs the additive migration without granting new checkout access.
 
 ### Deliberately update an existing expected Git tuple
 

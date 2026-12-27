@@ -222,3 +222,220 @@ For a later deployment with the plugin active, remove only the shared review
 plugin entry, then stop and disable the review service. Do not edit unrelated
 OpenCode settings, stop the stable OpenCode backend, or restore its SQLite
 database as part of review-service rollback.
+
+## OpenCode-owned review persistence preview
+
+The local `review native submit|record|read|list` commands take one JSON object on
+stdin and use an already-migrated private Tools Programmer database. They never
+execute reviewers or write to GitHub. The existing review service does not use
+these commands.
+
+Each request contains `binding` with `session`, `run`, `project`, `pr`, `issue`,
+`effective_base_sha`, `candidate_sha`, and `criteria_revision`. The OpenCode
+caller must take the origin session and run from the native form, and refresh the
+review revision before dispatch and result admission.
+
+- `submit` also takes `reviewers`. Only `inserted: true` authorizes the caller to
+  start those reviewers once. A duplicate, interruption, or lost response must
+  not trigger another dispatch.
+- `record` also takes `reviewer` and a version 1 `report`. The binding, selected
+  reviewer, and report revision must match. Identical retries are read-only in
+  effect; conflicting evidence is rejected.
+- `read` takes only the binding and returns the selection and stored results.
+  It does not start a reviewer or grant approval.
+- `list` takes only the originating `session` and returns its persisted
+  bindings. A trusted OpenCode host can recover from its current session ID
+  without requiring the user to keep a form ID or revision token.
+
+Reproduce the preview with standard OpenCode 2.6.6 and a local build:
+
+```sh
+go build -o bin/tools-programmer ./cmd/tools-programmer
+python3 lab/probe_opencode_report_delivery.py --opencode /path/to/opencode \
+  --node "$(command -v node)" --tools-programmer bin/tools-programmer
+```
+
+The test uses real native forms and transcript history, a fake loopback model,
+an unmodified OpenCode instance, a synthetic review plan, and temporary SQLite.
+It does not switch the existing shared service to the preview.
+
+### Opt-in OpenCode server plugin
+
+The separate `review-opencode-owned-plugin` package registers `/tp-review PR_NUMBER`
+and `/tp-review-recover` in the standard OpenCode conversation. Neither the
+legacy installer nor the shared review service enables this package. After
+explicit local approval, add it to the matching checkout's OpenCode configuration
+with a package entry shaped like:
+
+```jsonc
+{
+  "package": "/path/to/tools-programmer/integrations/opencode/review-opencode-owned-plugin",
+  "options": {
+    "checkout": "/path/to/reviewed/checkout",
+    "repository": "OWNER/REPO",
+    "project": "REGISTERED_PROJECT",
+    "executable": "/path/to/tools-programmer",
+    "storageSocket": "/path/to/review-control.sock",
+    "githubCLI": { "executable": "/usr/bin/gh", "login": "APPROVED_GITHUB_LOGIN" }
+  }
+}
+```
+
+The plugin resolves GitHub PR and linked issue metadata read-only and uses the
+already available Git objects in the explicit local checkout. For a private
+repository, `githubCLI` explicitly selects the approved, locally authenticated
+GitHub CLI account. The adapter refuses a different active login and allows
+only REST `GET` requests for pull request and issue metadata in the selected
+repository. It does not inherit token overrides or model credentials. Omitting
+`githubCLI` uses anonymous public metadata access. It does not fetch Git
+objects or configure a provider. Reviewers use the model already selected in
+OpenCode, receive a bounded committed diff, and cannot run tools or tests. An
+unavailable revision, oversized diff, malformed result, missing selection
+receipt, or interrupted invocation does not authorize a retry. The transcript
+receives the criterion statuses for each selected reviewer and the pinned
+revisions, not reviewer-authored free text. If required reviewers were not
+selected, the report says it is incomplete and names them without starting
+them. Full evidence remains in SQLite.
+
+Run the same local test with `--plugin` and omit `--node` to exercise the
+installed command/form hooks inside a disposable OpenCode server with a fake
+resolver and provider. `/tp-review-recover` is session-scoped and never executes
+a reviewer.
+
+If a review stops while saving the result, the originating chat distinguishes
+a report rejected by validation from a write storage could not confirm. An
+unconfirmed write does not mean the result is absent. Use `/tp-review-recover`
+to check for saved evidence without rerunning the review. With
+`terminalFormSync` enabled, the scoped terminal also shows the saved failure
+notice as a notification, without adding another chat message.
+
+Before saving a generated report, OpenCode checks that each expected criterion
+appears exactly once, uses an allowed status, and has an evidence array of
+nonblank strings and an empty checks array. A criterion marked `met` must
+have evidence. If a rule fails, the originating chat names the rule without
+showing the reviewer output. Nothing is saved for that reviewer or retried
+automatically; Tools Programmer still validates reports that reach storage.
+
+### Switch an existing chat entry to native OpenCode
+
+Build the new Tools Programmer binary, then prepare a candidate with the exact
+legacy package path from the current OpenCode configuration:
+
+```sh
+tools-programmer integration prepare-review-opencode \
+  /path/to/current/opencode.jsonc /path/to/candidate/opencode.jsonc \
+  /path/to/private/staging /path/to/review-chat-shared-plugin \
+  /path/to/reviewed/checkout REGISTERED_PROJECT OWNER/REPO \
+  /path/to/review-control.sock
+```
+
+The staging directory must already be private (`0700`). The command stages a
+content-addressed native package and writes a new private candidate. It replaces
+only the explicitly named legacy entry; it never overwrites the input or an
+existing candidate. It does not access the database, start or stop a service,
+read provider credentials, or apply the configuration. Confirm that the active
+checkout and any other loaded configuration do not add a second review plugin
+before activating the candidate. Retain the previous configuration for rollback.
+
+The candidate keeps `tools_programmer_chat_review` and
+`tools_programmer_review_status` at the chat entry point. Preparation opens
+only the native form. Status recovers already stored results in the current
+session and cannot dispatch. The existing legacy configuration path is
+unchanged unless the candidate is activated.
+
+The native selector expires after two minutes. The plugin cancels that
+specific form and posts a notice in its originating conversation. A reply
+observed at or after the deadline cannot dispatch reviewers. If OpenCode
+cannot confirm the form closed, the notice tells the user to dismiss it
+without submitting.
+
+OpenCode 2.6.6 can omit the location from server-plugin form events. For a
+terminal that only shows the selector after reopening the conversation, add
+this entry to the existing V2 `cli.json` `plugins` array:
+
+```jsonc
+{
+  "package": "/path/to/review-opencode-owned-plugin",
+  "options": {
+    "checkout": "/path/to/reviewed/checkout",
+    "terminalFormSync": true
+  }
+}
+```
+
+Use the staged package path already in the server configuration. The terminal
+option refreshes native forms once per second in the visible session of that
+checkout only. When an observed selector closes, the terminal briefly checks
+for its saved expiry notice and shows it once as a notification, without
+adding another chat entry. It does not create or answer forms, dispatch
+reviewers, or change the expiry policy. Remove the `cli.json` entry to disable
+the refresh.
+
+Enable `"nativePersistence": true` in the service configuration only when
+the Unix control socket group is trusted to persist native review evidence.
+This opt-in adds a storage-only route for the configured project and repository
+on that socket; it does not add tools to the general MCP server or change
+the legacy route. The OpenCode plugin invokes a session-bound MCP client which
+can only submit, record, read and list review storage. Service-side Tools
+Programmer commands use the existing private database. OpenCode receives no
+database path, service model credentials or authority to launch through that
+MCP client. A socket permission is a local trust boundary, not authentication
+between processes sharing the same account.
+
+The service database must already be migrated to v11 by the service owner.
+Candidate preparation and MCP do not migrate it, broaden permissions, or copy
+history. OpenCode still needs read access to the reviewed checkout and the
+exact Git objects. Its checkout need not be the service's private copy.
+
+Use `--installed-entry` with the local probe to verify the staged package
+actually loads in disposable OpenCode and exposes the existing chat tools
+without the legacy service.
+
+### Prepare maintenance for the older installed service
+
+An older installation may not match the current service source. Do not
+overwrite the integration directory with the current branch. For the supported
+older shape, prepare and rehearse a narrow overlay first, without stopping the
+service or accessing production configuration:
+
+```sh
+python3 lab/prepare_review_storage_upgrade.py \
+  --installed /opt/tools-review --binary /path/to/new/tools-programmer \
+  --output /path/to/new/private-overlay
+node lab/probe_review_storage_upgrade.mjs \
+  /opt/tools-review /path/to/new/private-overlay
+```
+
+The preparer requires unique anchors in the two older wiring modules and
+refuses existing outputs. Its manifest records hashes of both expected inputs
+and staged replacements. It does not install files, modify permissions,
+access the real database or issue service commands. The probe copies readable
+source to temporary state, compares legacy HTTP responses with the original
+version, and invokes only synthetic session-bound storage.
+
+Apply only in an authorized maintenance window. Check for work in flight and
+verify the manifest against the installed bytes again before mutation. Keep
+the prior runtime and configuration, and make a final SQLite backup with the
+review service stopped. The old binary and the v10 database are a rollback
+pair; the old binary cannot open v11. If the new service has accepted writes,
+do not restore a v10 snapshot blindly: preserve the v11 state and reconcile it
+before deciding how to roll back. Verify the new service and MCP before
+switching the OpenCode client.
+
+If the database is already v11 and native persistence is already enabled, use
+the [diagnostics cutover runbook](../lab/review-diagnostics-cutover.md) for the
+upgrade and rollback procedure. To rehearse the original opt-in overlay against
+an older systemd release that does not yet include the storage modules:
+
+```sh
+python3 lab/prepare_active_review_storage_release.py \
+  --source /opt/tools-review/releases/EXACT_ACTIVE_RELEASE \
+  --output /path/to/new/private-active-release
+node lab/probe_review_storage_upgrade.mjs \
+  /opt/tools-review/releases/EXACT_ACTIVE_RELEASE \
+  /path/to/new/private-active-release --active-release
+```
+
+This preparation only creates a candidate directory. It does not switch the
+systemd release, migrate or restore the database, change the service config,
+or switch OpenCode.

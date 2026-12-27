@@ -53,6 +53,16 @@ class InstallerTests(unittest.TestCase):
         with self.assertRaises(INSTALLER.InstallError):
             INSTALLER.validate_config(json.dumps(config).encode())
 
+    def test_native_persistence_is_an_explicit_boolean(self):
+        config = json.loads((HERE / "service.example.json").read_text())
+        self.assertNotIn("nativePersistence", json.loads(INSTALLER.validate_config(json.dumps(config).encode())))
+        for enabled in (True, False):
+            config["nativePersistence"] = enabled
+            self.assertIs(json.loads(INSTALLER.validate_config(json.dumps(config).encode()))["nativePersistence"], enabled)
+        config["nativePersistence"] = "true"
+        with self.assertRaises(INSTALLER.InstallError):
+            INSTALLER.validate_config(json.dumps(config).encode())
+
     def test_native_model_requires_provider_before_installation(self):
         config = json.loads((HERE / "service.example.json").read_text())
         config.update(executionMode="native", model="fixture-model")
