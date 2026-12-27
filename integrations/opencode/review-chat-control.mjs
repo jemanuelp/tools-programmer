@@ -1,14 +1,15 @@
 import { MissingReviewAcceptanceCriteria } from "./review-chat-resolver.mjs"
+import { withReviewStorageControl } from "./review-storage-control.mjs"
 
 const maxBody = 4096
 
 // Mount only on a Unix socket restricted to the desktop account. Its callers
 // can request work and read status; authenticated browser approval is separate.
-export function createReviewChatControl(chat, nativeChannel) {
+export function createReviewChatControl(chat, nativeChannel, storage) {
   if (typeof chat?.prepare !== "function" || typeof chat?.status !== "function") {
     throw new Error("Missing chat coordinator")
   }
-  return async (req, res) => {
+  return withReviewStorageControl(async (req, res) => {
     const reply = (status, data) => {
       res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" })
       res.end(JSON.stringify(data))
@@ -27,7 +28,9 @@ export function createReviewChatControl(chat, nativeChannel) {
     }
     const prepare = req.url === "/prepare"
     const native = /^\/native\/(tools_programmer_review_(?:diff|report))$/.exec(req.url ?? "")
-    if (!prepare && req.url !== "/status" && !(native && nativeChannel)) return reply(404, { error: "Unknown operation." })
+    if (!prepare && req.url !== "/status" && !(native && nativeChannel)) {
+      return reply(404, { error: "Unknown operation." })
+    }
     if (req.method !== "POST") return reply(405, { error: "Method not allowed." })
     if (native && !nativeChannel.authorized(req.headers.authorization)) return reply(403, { error: "Native host not enrolled." })
     const size = Number(req.headers["content-length"])
@@ -74,5 +77,5 @@ export function createReviewChatControl(chat, nativeChannel) {
       }
       return reply(409, { error: "Review request unavailable." })
     }
-  }
+  }, storage)
 }

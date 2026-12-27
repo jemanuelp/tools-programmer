@@ -22,6 +22,16 @@ var reviewSession = regexp.MustCompile(`^ses_[a-zA-Z0-9]{1,120}$`)
 // ServeChatReview serves one session fixed by the local host at process launch.
 // This endpoint grants no authority beyond access to the configured Unix socket.
 func ServeChatReview(ctx context.Context, in io.ReadCloser, out io.WriteCloser, socket, session string) error {
+	return serveChatReview(ctx, in, out, socket, session, false)
+}
+
+// ServeReviewStorage exposes only storage tools for the trusted local host.
+// It is deliberately separate from the general MCP and legacy dispatch.
+func ServeReviewStorage(ctx context.Context, in io.ReadCloser, out io.WriteCloser, socket, session string) error {
+	return serveChatReview(ctx, in, out, socket, session, true)
+}
+
+func serveChatReview(ctx context.Context, in io.ReadCloser, out io.WriteCloser, socket, session string, storage bool) error {
 	if !filepath.IsAbs(socket) || !reviewSession.MatchString(session) {
 		return errors.New("invalid local review socket or session")
 	}
@@ -51,8 +61,19 @@ func ServeChatReview(ctx context.Context, in io.ReadCloser, out io.WriteCloser, 
 			return nil, errors.New("shared review service unavailable")
 		}
 		defer res.Body.Close()
-		const limit = 256 << 10
+		limit := int64(256 << 10)
+		if storage {
+			limit = 2 << 20
+		}
 		if res.StatusCode != http.StatusOK {
+			if storage && path == "/storage/record" && res.StatusCode == http.StatusUnprocessableEntity {
+				var failure struct{ Reason string }
+				b, err := io.ReadAll(io.LimitReader(res.Body, 1025))
+				if err == nil && len(b) <= 1024 && json.Unmarshal(b, &failure) == nil &&
+					failure.Reason == "native_review_report_rejected" {
+					return json.Marshal(map[string]string{"status": "record_rejected", "reason": failure.Reason})
+				}
+			}
 			if path == "/prepare" && res.StatusCode == http.StatusConflict {
 				// Rebuild only the recognized diagnostic; never forward arbitrary socket error text.
 				var failure struct {
@@ -60,7 +81,7 @@ func ServeChatReview(ctx context.Context, in io.ReadCloser, out io.WriteCloser, 
 					Issue  int
 				}
 				b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-				if err == nil && len(b) <= limit && json.Unmarshal(b, &failure) == nil &&
+				if err == nil && int64(len(b)) <= limit && json.Unmarshal(b, &failure) == nil &&
 					failure.Reason == "missing_acceptance_criteria" && failure.Issue >= 1 && failure.Issue <= 2147483647 {
 					return json.Marshal(map[string]any{
 						"status": "preparation_unavailable",
@@ -75,7 +96,7 @@ func ServeChatReview(ctx context.Context, in io.ReadCloser, out io.WriteCloser, 
 		}
 		b, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 		var reply struct{ Status string }
-		if err != nil || len(b) > limit || json.Unmarshal(b, &reply) != nil || reply.Status == "" {
+		if err != nil || int64(len(b)) > limit || json.Unmarshal(b, &reply) != nil || reply.Status == "" {
 			return nil, errors.New("invalid shared review response")
 		}
 		return b, nil
@@ -89,6 +110,21 @@ func ServeChatReview(ctx context.Context, in io.ReadCloser, out io.WriteCloser, 
 			return nil, nil, err
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
+	}
+	if storage {
+		type request struct {
+			Payload map[string]any `json:"payload"`
+		}
+		for _, action := range []string{"submit", "record", "read", "list"} {
+			mcp.AddTool(s, &mcp.Tool{Name: "review_storage_" + action, Description: "Persist or read session-bound native review evidence."},
+				func(ctx context.Context, _ *mcp.CallToolRequest, input request) (*mcp.CallToolResult, any, error) {
+					if input.Payload == nil {
+						return nil, nil, errors.New("expected native review storage payload")
+					}
+					return writeResult(call(ctx, "/storage/"+action, map[string]any{"payload": input.Payload}, 8*time.Second))
+				})
+		}
+		return s.Run(ctx, &mcp.IOTransport{Reader: in, Writer: out})
 	}
 	mcp.AddTool(s, &mcp.Tool{Name: "review_prepare", Description: "Prepare a PR review and show the reviewer selector. Browser approval is required by default. When automatic dispatch is enabled, submitting the selection starts the selected reviewers."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in prepareInput) (*mcp.CallToolResult, any, error) {

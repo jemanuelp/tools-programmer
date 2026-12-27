@@ -28,6 +28,10 @@ func PrepareSharedReviewConfig(input, output, pkg, socket string) error {
 	if err != nil {
 		return err
 	}
+	return writeReviewConfigCandidate(output, content)
+}
+
+func writeReviewConfigCandidate(output string, content []byte) error {
 	if err := checkPath(filepath.Dir(output), true, false); err != nil {
 		return err
 	}

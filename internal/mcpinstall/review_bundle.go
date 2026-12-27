@@ -16,6 +16,10 @@ import (
 // StageSharedReviewPlugin stages only the embedded client plugin, never the
 // system unit or credentials. root must already exist and be private.
 func StageSharedReviewPlugin(root string) (string, error) {
+	return stageReviewPlugin(root, bundle.SharedReviewFiles, "shared-review", "review-chat-shared-plugin")
+}
+
+func stageReviewPlugin(root string, assets embedReviewFiles, name, packageName string) (string, error) {
 	if !filepath.IsAbs(root) || filepath.Clean(root) != root {
 		return "", core.Fail("invalid_input", "expected an absolute clean staging directory")
 	}
@@ -29,11 +33,11 @@ func StageSharedReviewPlugin(root string) (string, error) {
 	const prefix = "integrations/opencode/"
 	files := map[string][]byte{}
 	hash := sha256.New()
-	err = fs.WalkDir(bundle.SharedReviewFiles, strings.TrimSuffix(prefix, "/"), func(path string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(assets, strings.TrimSuffix(prefix, "/"), func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		b, err := bundle.SharedReviewFiles.ReadFile(path)
+		b, err := assets.ReadFile(path)
 		if err == nil {
 			fmt.Fprintf(hash, "%s:%x\n", path, sha256.Sum256(b))
 			files[strings.TrimPrefix(path, prefix)] = b
@@ -43,8 +47,8 @@ func StageSharedReviewPlugin(root string) (string, error) {
 	if err != nil {
 		return "", core.Fail("integration_unavailable", "embedded review plugin unavailable")
 	}
-	target := filepath.Join(root, fmt.Sprintf("shared-review-%x", hash.Sum(nil)))
-	pkg := filepath.Join(target, "review-chat-shared-plugin")
+	target := filepath.Join(root, fmt.Sprintf("%s-%x", name, hash.Sum(nil)))
+	pkg := filepath.Join(target, packageName)
 	if err := os.Mkdir(target, 0700); err != nil {
 		if !os.IsExist(err) {
 			return "", core.Fail("config_io", "could not create review plugin bundle")
@@ -88,4 +92,9 @@ func StageSharedReviewPlugin(root string) (string, error) {
 	}
 	ok = true
 	return pkg, nil
+}
+
+type embedReviewFiles interface {
+	fs.FS
+	fs.ReadFileFS
 }
