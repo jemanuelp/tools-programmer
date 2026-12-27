@@ -55,7 +55,10 @@ def fake_provider(observed_tools=None, observed_results=None):
                 if payload.get("tools") or payload.get("functions"):
                     self.send_error(400, "Reviewer generation must be tool-free")
                     return
-                evidence = [] if "LAB_EMPTY_EVIDENCE" in str(reviewer_input) else ["Synthetic diff inspected"]
+                invalid = ("LAB_EMPTY_EVIDENCE" in str(reviewer_input) or
+                           ("LAB_PARTIAL_REVIEW" in str(reviewer_input) and
+                            "as review/risk." in str(reviewer_input)))
+                evidence = [] if invalid else ["Synthetic diff inspected"]
                 reply = json.dumps([{"id": "C1", "status": "met", "evidence": evidence, "checks": []}])
             calls.append("reviewer" if reviewer else "origin")
             last = payload["messages"][-1]
@@ -401,7 +404,7 @@ def plugin_proof(binary, temp_root, executable):
                 'export default { id: "tp-review-fixture", setup(ctx) { return installOpenCodeOwnedReview(ctx, {\n'
                 'resolvePR: async pr => ({ context: { project: "fixture", pr, issue: "lab/fixture#1", '
                 'criteria_revision: "synthetic-v1", criteria: [{id: "C1", description: pr === 3 '
-                '? "LAB_EMPTY_EVIDENCE" : "Inspect the change"}] },\n'
+                '? "LAB_EMPTY_EVIDENCE" : pr === 4 ? "LAB_PARTIAL_REVIEW" : "Inspect the change"}] },\n'
                 'readPair: async () => ({base: "a".repeat(40), candidate: "b".repeat(40)}),\n'
                 'readPaths: async () => ["demo.txt"] }),\n'
                 f'readDiff: async () => {json.dumps(DIFF)},\n'
@@ -418,7 +421,7 @@ def plugin_proof(binary, temp_root, executable):
             def reports(session):
                 return [msg for msg in lab.messages(session) if msg.get("text", "").startswith("## Review report")]
 
-            def start_review(session, pr, *, tool=False):
+            def start_review(session, pr, *, tool=False, reviewers=("v1fintech/issue-fit",)):
                 if tool:
                     lab.api(session + "/prompt", {"text": f"LAB_OPEN_REVIEW {pr}"})
                     wait_for(lambda: len(lab.api(session + "/form")) == 1, "Installed chat tool did not open a native form")
@@ -427,7 +430,7 @@ def plugin_proof(binary, temp_root, executable):
                     lab.api(session + "/command", {"name": "tp-review", "text": str(pr)})
                 forms = lab.api(session + "/form")
                 assert len(forms) == 1
-                lab.api(f"{session}/form/{forms[0]['id']}/reply", {"answer": {"reviewers": ["v1fintech/issue-fit"]}})
+                lab.api(f"{session}/form/{forms[0]['id']}/reply", {"answer": {"reviewers": list(reviewers)}})
                 return forms[0]["id"]
 
             with lab.running():
@@ -487,7 +490,25 @@ def plugin_proof(binary, temp_root, executable):
                 assert len(reports(origin)) == 2 and len(validation_notices()) == 1
                 assert not any(msg.get("type") == "synthetic" for msg in lab.messages(control))
                 assert calls.count("reviewer") == 3, calls
-    print("OpenCode with MCP persistence: two unique origin reports including recovery; invalid evidence left one notice and no saved result")
+                partial = start_review(origin, 4, reviewers=("v1fintech/issue-fit", "review/risk"))
+                wait_for(lambda: any(
+                    (msg.get("metadata") or {}).get("toolsProgrammerReviewFailure") == partial
+                    and msg["metadata"].get("toolsProgrammerReviewTerminal") is True
+                    for msg in lab.messages(origin)
+                ), "Terminal reviewer failure was not stored in the originating chat")
+                lab.api(origin + "/command", {"name": "tp-review-recover", "text": ""})
+                wait_for(lambda: any(msg["text"].startswith("## Review report for PR #4\n")
+                                     for msg in reports(origin)), "Partial report did not appear")
+            with lab.running():
+                lab.api(origin + "/command", {"name": "tp-review-recover", "text": ""})
+                partial_reports = [msg for msg in reports(origin)
+                                   if msg["text"].startswith("## Review report for PR #4\n")]
+                assert len(partial_reports) == 1
+                assert "Partial: no saved result for selected reviewer: review/risk." in partial_reports[0]["text"]
+                assert "### v1fintech/issue-fit" in partial_reports[0]["text"]
+                assert not any(msg.get("type") == "synthetic" for msg in lab.messages(control))
+                assert calls.count("reviewer") == 5, calls
+    print("OpenCode with MCP persistence: unique full and partial origin reports, recovery without redispatch, and invalid evidence rejected")
 
 
 def fake_github_cli(root, env):

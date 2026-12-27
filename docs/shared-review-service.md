@@ -300,7 +300,11 @@ them. Full evidence remains in SQLite.
 Run the same local test with `--plugin` and omit `--node` to exercise the
 installed command/form hooks inside a disposable OpenCode server with a fake
 resolver and provider. `/tp-review-recover` is session-scoped and never executes
-a reviewer.
+a reviewer. One unavailable run does not prevent recovery of other runs in the
+same session. When OpenCode has stored confirmation that a reviewer failed
+before saving a result, it can deliver any already-saved results once as a
+partial report, identifying selected reviewers without saved results. A write
+whose outcome is uncertain is not treated as a confirmed terminal failure.
 
 If a review stops while saving the result, the originating chat distinguishes
 a report rejected by validation from a write storage could not confirm. An

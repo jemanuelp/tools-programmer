@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises"
 import { registerSharedReviewTools } from "./review-chat-shared.mjs"
-import { reviewFailureDetail, reviewFailureStage } from "./review-opencode-owned.mjs"
+import { isTerminalReviewerFailure, reviewFailureDetail, reviewFailureStage } from "./review-opencode-owned.mjs"
 
 const sessionPattern = /^ses_[A-Za-z0-9]{1,120}$/
 const formPattern = /^frm_[A-Za-z0-9]{1,120}$/
@@ -75,12 +75,15 @@ export async function installOpenCodeReviewCommands(ctx, {
       if (!abort.signal.aborted) {
         const stage = reviewFailureStage(error)
         if (stage) {
+          const terminal = isTerminalReviewerFailure(error)
           try {
             await ctx.session.synthetic({
               sessionID: binding.session, resume: true,
-              metadata: { toolsProgrammerReviewFailure: binding.run },
+              metadata: { toolsProgrammerReviewFailure: binding.run, ...(terminal ? { toolsProgrammerReviewTerminal: true } : {}) },
               text: `Review for PR #${binding.pr} stopped while ${stage}.${reviewFailureDetail(error)} No reviewer will be retried automatically. Use /tp-review-recover to check for saved results without rerunning.`,
             }, { signal: AbortSignal.timeout(5000) })
+            // Recovery uses transcript readback, not an inbox acknowledgement.
+            if (terminal) await workflow.recover(binding)
           } catch { /* The original failure still reaches the diagnostic handler. */ }
         }
         onError(error, binding.session)

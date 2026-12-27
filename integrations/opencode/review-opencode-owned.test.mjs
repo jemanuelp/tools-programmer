@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { createOpenCodeOwnedReview, parseNativeReviewerCriteria, reviewFailureDetail,
+import { createOpenCodeOwnedReview, isTerminalReviewerFailure, NativeReviewReportRejected,
+  parseNativeReviewerCriteria, reviewFailureDetail,
   reviewFailureStage, reviewStage } from "./review-opencode-owned.mjs"
 
 test("validates reviewer criteria with fixed, non-disclosing failure reasons", async () => {
@@ -33,6 +34,83 @@ const binding = {
   effective_base_sha: "a".repeat(40), candidate_sha: "b".repeat(40), criteria_revision: "r1",
 }
 const plan = { ...binding, allowed: ["reliability", "risk"], required: ["reliability"] }
+
+test("an unavailable older run does not prevent recovery of a newer saved report", async () => {
+  const older = { ...binding, run: "frm_older", pr: 2 }
+  const delivered = []
+  const workflow = createOpenCodeOwnedReview({
+    list: async () => [older, binding],
+    resolveCurrent: async item => {
+      if (item.run === older.run) throw Error("private metadata error")
+      return plan
+    },
+    read: async () => ({
+      binding, reviewers: ["reliability"],
+      results: [{ reviewer: "reliability", report: {
+        ...binding, criteria: [{ id: "C1", status: "met", evidence: ["fixture"] }],
+      } }],
+    }),
+    readMessage: async (_session, id) => delivered.find(message => message.id === id) ?? null,
+    deliver: async (_session, message) => {
+      delivered.push({ ...message, type: "synthetic" })
+      return message
+    },
+  })
+  const [failed, recovered] = await workflow.recoverOrigin(binding.session)
+  assert.deepEqual(failed, { run: older.run, state: "recovery_failed" })
+  assert.equal(recovered.state, "delivered")
+  assert.equal(delivered.length, 1)
+})
+
+test("confirmed terminal reviewer failure unlocks partial delivery across reload without redispatch", async () => {
+  const reviewers = ["reliability", "risk"]
+  const stored = [], messages = [], launches = []
+  let terminal = false
+  const deps = {
+    list: async () => [binding],
+    readForm: async () => ({ id: binding.run, sessionID: binding.session, state: { status: "answered", answer: { reviewers } } }),
+    resolveCurrent: async () => plan,
+    submit: async () => ({ inserted: launches.length === 0 }),
+    execute: async reviewer => {
+      launches.push(reviewer)
+      if (reviewer === "risk") throw Error("private provider failure")
+      return { binding, reviewer, worker: "ses_worker", report: {
+        ...binding, criteria: [{ id: "C1", status: "met", evidence: ["fixture"] }],
+      } }
+    },
+    record: async item => { stored.push(item) },
+    read: async () => ({ binding, reviewers, results: stored }),
+    readTerminalFailure: async () => terminal,
+    readMessage: async (_session, id) => messages.find(message => message.id === id) ?? null,
+    deliver: async (_session, message) => {
+      messages.push({ ...message, type: "synthetic" })
+      return message
+    },
+  }
+  await assert.rejects(createOpenCodeOwnedReview(deps).run(binding), /private provider failure/)
+  assert.equal(stored.length, 1)
+  const flow = createOpenCodeOwnedReview(deps)
+  assert.equal((await flow.recoverOrigin(binding.session))[0].state, "awaiting_results")
+  assert.deepEqual(messages, [])
+  terminal = true // Persisted by OpenCode's originating-session failure notice.
+  assert.equal((await flow.recoverOrigin(binding.session))[0].state, "delivered")
+  assert.equal((await flow.run(binding)).state, "delivered")
+  assert.deepEqual(launches, reviewers)
+  assert.equal(messages.length, 1)
+  assert.match(messages[0].text, /Partial: no saved result for selected reviewer: risk\./)
+  assert.match(messages[0].text, /C1: met/)
+  assert.doesNotMatch(messages[0].text, /private provider failure/)
+})
+
+test("a rejected report is terminal but an unconfirmed write is not", async () => {
+  for (const [failure, terminal] of [
+    [new NativeReviewReportRejected(), true],
+    [Error("write acknowledgement lost"), false],
+  ]) {
+    await assert.rejects(reviewStage("record", () => { throw failure }), error =>
+      isTerminalReviewerFailure(error) === terminal)
+  }
+})
 
 function fixture({ failDispatch = false, failDelivery = false, staleAfterDispatch = false,
   delayTranscript = false, required = plan.required, failRecord = false } = {}) {

@@ -42,6 +42,14 @@ export function reviewFailureStage(error) {
   return stageDescriptions.get(failureStages.get(error))
 }
 
+// Only failures that cannot add another stored result are safe terminal
+// evidence. A lost record acknowledgement may still represent a write.
+export function isTerminalReviewerFailure(error) {
+  const stage = failureStages.get(error)
+  return ["input", "create", "generate", "validate"].includes(stage) ||
+    (stage === "record" && error instanceof NativeReviewReportRejected)
+}
+
 const bindingKeys = [
   "session", "run", "project", "pr", "issue", "effective_base_sha", "candidate_sha", "criteria_revision",
 ]
@@ -108,7 +116,7 @@ function projectBinding(source) {
   return Object.fromEntries(bindingKeys.map(key => [key, source[key]]))
 }
 
-function reportText(binding, results, missing) {
+function reportText(binding, results, missing, unfinished) {
   // OpenCode also passes synthetic transcript text to the origin model.
   // Keep model-authored prose out of that input; the full evidence stays in
   // the exact-revision result store.
@@ -127,6 +135,7 @@ function reportText(binding, results, missing) {
   return `## Review report for PR #${binding.pr}\n\n` +
     `Head: \`${binding.candidate_sha}\` · Effective base: \`${binding.effective_base_sha}\` · ` +
     `Criteria: \`${binding.criteria_revision}\`\n\n` +
+    (unfinished.length ? `Partial: no saved result for selected reviewer${unfinished.length === 1 ? "" : "s"}: ${unfinished.join(", ")}.\n\n` : "") +
     (missing.length ? `Incomplete: required reviewer not selected: ${missing.join(", ")}.\n\n` : "") +
     `${sections.join("\n\n")}\n\nFull evidence is saved in Tools Programmer.`
 }
@@ -206,6 +215,7 @@ export function configuredNativeReviewStorage({ executable, database, project, r
 
 export function createOpenCodeOwnedReview({
   readForm, resolveCurrent, submit, execute, record, read, list, deliver, readMessage,
+  readTerminalFailure = async () => false,
 }) {
   class RevisionChanged extends Error {}
   async function current(binding) {
@@ -225,12 +235,17 @@ export function createOpenCodeOwnedReview({
         !Array.isArray(saved.results) || !validIDs(saved.results.map(item => item?.reviewer)) ||
         !saved.results.every(item => saved.reviewers.includes(item.reviewer) &&
           same(item.report, binding, reportKeys))) throw Error("Invalid persisted review")
-    if (saved.results.length !== saved.reviewers.length) return { state: "awaiting_results" }
+    const finished = new Set(saved.results.map(result => result.reviewer))
+    const unfinished = saved.reviewers.filter(id => !finished.has(id)).sort()
+    if (unfinished.length) {
+      if (await readTerminalFailure(binding) !== true) return { state: "awaiting_results" }
+      if (!saved.results.length) return { state: "review_failed" }
+    }
     const missing = plan.required.filter(id => !saved.reviewers.includes(id)).sort()
     const ordered = [...saved.results].sort((a, b) => a.reviewer < b.reviewer ? -1 : 1)
     const message = {
       id: "msg_" + createHash("sha256").update(`tools-programmer/native-review/v1\0${JSON.stringify(binding)}`).digest("hex"),
-      text: reportText(binding, ordered, missing),
+      text: reportText(binding, ordered, missing, unfinished),
       resume: true,
     }
     if (Buffer.byteLength(message.text) > 128 << 10) throw Error("Review report is too large for native delivery")
@@ -290,8 +305,7 @@ export function createOpenCodeOwnedReview({
       try {
         outcomes.push({ run: binding.run, ...await recover(binding) })
       } catch (error) {
-        if (!(error instanceof RevisionChanged)) throw error
-        outcomes.push({ run: binding.run, state: "revision_changed" })
+        outcomes.push({ run: binding.run, state: error instanceof RevisionChanged ? "revision_changed" : "recovery_failed" })
       }
     }
     return outcomes

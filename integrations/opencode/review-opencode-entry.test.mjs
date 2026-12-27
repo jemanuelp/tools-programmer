@@ -29,7 +29,9 @@ test("posts an allowlisted execution failure in the origin without exposing the 
     const posted = await Promise.race([notice, new Promise((_, reject) =>
       setTimeout(() => reject(Error("No failure notice posted")), 500).unref())])
     assert.equal(posted.sessionID, "ses_origin")
-    assert.deepEqual(posted.metadata, { toolsProgrammerReviewFailure: "frm_failure" })
+    assert.deepEqual(posted.metadata, {
+      toolsProgrammerReviewFailure: "frm_failure", toolsProgrammerReviewTerminal: true,
+    })
     assert.match(posted.text, /PR #83.*generating the reviewer report/)
     assert.doesNotMatch(posted.text, /private provider diagnostic/)
   } finally { await stop() }

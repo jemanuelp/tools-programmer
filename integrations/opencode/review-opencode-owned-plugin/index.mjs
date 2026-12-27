@@ -104,6 +104,13 @@ export async function installOpenCodeOwnedReview(ctx, {
       }
     },
     deliver: (sessionID, message) => ctx.session.synthetic({ sessionID, ...message }),
+    async readTerminalFailure(binding) {
+      const messages = await ctx.session.context({ sessionID: binding.session })
+      if (!Array.isArray(messages)) throw Error("OpenCode native transcript is unavailable")
+      return messages.some(message => message.type === "synthetic" &&
+        message.metadata?.toolsProgrammerReviewFailure === binding.run &&
+        message.metadata?.toolsProgrammerReviewTerminal === true)
+    },
     async readMessage(sessionID, id) {
       const messages = await ctx.session.context({ sessionID })
       if (!Array.isArray(messages)) throw Error("OpenCode native transcript is unavailable")
