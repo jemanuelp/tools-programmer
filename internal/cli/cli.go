@@ -31,6 +31,7 @@ activity record normalized local runtime event on stdin (no raw payloads)
 skill sync      opencode (install/update bundled skill; no database or gh)
 integration sync opencode (publish owned plugin bundle and JSONC entry; no dependencies or state)
 integration prepare-review INPUT OUTPUT PLUGIN_DIR SOCKET (write a separate V2 config candidate)
+integration prepare-review-opencode INPUT OUTPUT STAGING LEGACY_PLUGIN CHECKOUT PROJECT REPOSITORY STORAGE_SOCKET
 integration stage-review-plugin DIRECTORY (stage the embedded selector in an existing private directory)
 integration start-review-service (enable and start the provisioned system unit)
 integration info (read embedded capability/build/bundle identity; no installation or database)
@@ -56,6 +57,7 @@ review list     --project NAME [--pr N]
 review report import --project NAME --pr N --base FULL_SHA --candidate FULL_SHA --issue OWNER/REPO#N
                      Reads a versioned report from stdin.
 review report list   --project NAME --pr N --base FULL_SHA --candidate FULL_SHA
+review native submit|record|read|list   Read one OpenCode review request as JSON from stdin
 agents install v1fintech [--preview | --replace]
 backend install --preview [--backup-dir PATH] [--sudo-lsof]
 backend install --session ID --directory PATH [--backup-dir PATH] [--sudo-lsof] (Linux; interactive)
@@ -174,12 +176,16 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 		}
 		return emit(map[string]string{"service": "tools-review.service", "state": "enabled and active"}, nil)
 	}
-	if command == "mcp chat-review" {
+	if command == "mcp chat-review" || command == "mcp review-storage" {
 		resultOut = stderr
 		if len(remaining) != 4 {
-			return emit(nil, core.Fail("invalid_input", "expected mcp chat-review SOCKET SESSION"))
+			return emit(nil, core.Fail("invalid_input", "expected "+command+" SOCKET SESSION"))
 		}
-		if err := mcpserver.ServeChatReview(ctx, in, protocolWriter{out}, remaining[2], remaining[3]); err != nil && ctx.Err() == nil {
+		serve := mcpserver.ServeChatReview
+		if command == "mcp review-storage" {
+			serve = mcpserver.ServeReviewStorage
+		}
+		if err := serve(ctx, in, protocolWriter{out}, remaining[2], remaining[3]); err != nil && ctx.Err() == nil {
 			return emit(nil, core.Fail("review_unavailable", "local review MCP unavailable"))
 		}
 		return 0
@@ -196,6 +202,21 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 			return emit(nil, err)
 		}
 		return emit(map[string]string{"candidate": remaining[3]}, nil)
+	}
+	if command == "integration prepare-review-opencode" {
+		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
+			fmt.Fprintln(out, "integration prepare-review-opencode INPUT OUTPUT STAGING LEGACY_PLUGIN CHECKOUT PROJECT REPOSITORY STORAGE_SOCKET")
+			return 0
+		}
+		if len(remaining) != 10 {
+			return emit(nil, core.Fail("invalid_input", "expected eight arguments for integration prepare-review-opencode; use --help"))
+		}
+		pkg, err := mcpinstall.PrepareOpenCodeReviewConfig(remaining[2], remaining[3], remaining[4],
+			remaining[5], remaining[6], remaining[7], remaining[8], remaining[9])
+		if err != nil {
+			return emit(nil, err)
+		}
+		return emit(map[string]string{"candidate": remaining[3], "plugin": pkg}, nil)
 	}
 	if command == "agents install" {
 		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
@@ -217,6 +238,14 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 			return 0
 		}
 		data, err := runReviewReport(ctx, *dbPath, remaining[2:], in)
+		return emit(data, err)
+	}
+	if command == "review native" {
+		if remaining[len(remaining)-1] == "--help" || remaining[len(remaining)-1] == "-h" {
+			fmt.Fprint(out, help)
+			return 0
+		}
+		data, err := runNativeReview(ctx, *dbPath, remaining[2:], in)
 		return emit(data, err)
 	}
 	if remaining[0] == "integration" {

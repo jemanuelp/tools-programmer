@@ -11,7 +11,7 @@ function sessionOf(runtime) {
 
 // The host owns the independent approval channel and isolated dispatch.
 // This adapter only prepares requests and reads status for the current chat.
-export async function registerSharedReviewTools(ctx, host) {
+export async function registerSharedReviewTools(ctx, host, { native = false } = {}) {
   if (typeof host?.prepare !== "function" || typeof host?.status !== "function") {
     throw new Error("Missing shared review approval coordinator")
   }
@@ -22,7 +22,10 @@ export async function registerSharedReviewTools(ctx, host) {
     }
     editor.add({
       name: requestName,
-      description: "Prepare a PR review and show the reviewer selector. The service policy determines whether submission starts the selected reviewers or requires separate browser approval.",
+      ...(native ? { options: { codemode: false } } : {}),
+      description: native
+        ? "Open the native reviewer selector. Reviewers start only after the user's submission in OpenCode."
+        : "Prepare a PR review and show the reviewer selector. The service policy determines whether submission starts the selected reviewers or requires separate browser approval.",
       input: { type: "object", properties: { pr: { type: "integer", minimum: 1 } }, required: ["pr"], additionalProperties: false },
       async execute(args, runtime) {
         if (!args || Object.keys(args).length !== 1 || !Object.hasOwn(args, "pr") ||
@@ -32,7 +35,10 @@ export async function registerSharedReviewTools(ctx, host) {
     })
     editor.add({
       name: statusName,
-      description: "Read review status and results from the current chat.",
+      ...(native ? { options: { codemode: false } } : {}),
+      description: native
+        ? "Read or recover saved review reports in the current OpenCode conversation without starting reviewers."
+        : "Read review status and results from the current chat.",
       input: { type: "object", additionalProperties: false },
       async execute(args, runtime) {
         if (!args || Object.keys(args).length !== 0) throw new Error("Review status accepts no arguments")

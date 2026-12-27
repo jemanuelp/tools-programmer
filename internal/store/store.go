@@ -20,6 +20,8 @@ type Store struct {
 	readContext context.Context
 }
 
+const schemaVersion = 11
+
 // WithReadContext borrows the same connection pool for cancellable history queries.
 // The returned view must not be closed; the original Store owns the pool.
 func (s *Store) WithReadContext(ctx context.Context) *Store {
@@ -55,12 +57,12 @@ func Open(path string) (*Store, error) {
 	return open(path, false, true)
 }
 
-// OpenReadOnly requires existing current state and performs no initialization or migration.
+// OpenReadOnly requires existing compatible state and performs no migration.
 func OpenReadOnly(path string) (*Store, error) {
 	return open(path, true, false)
 }
 
-// OpenExisting opens current state for local writes without creation or migration.
+// OpenExisting opens compatible state for local writes without creation or migration.
 func OpenExisting(path string) (*Store, error) {
 	return open(path, false, false)
 }
@@ -126,8 +128,8 @@ func open(path string, readOnly, initialize bool) (*Store, error) {
 	if !initialize {
 		var version int
 		err = db.QueryRow("PRAGMA user_version").Scan(&version)
-		if err == nil && version != 10 {
-			err = core.Fail("identity_unbound", "access requires existing schema v10 state; migrate and explicitly bind legacy projects first")
+		if err == nil && (version < 10 || version > schemaVersion) {
+			err = core.Fail("identity_unbound", "access requires existing compatible schema state; migrate and explicitly bind legacy projects first")
 		}
 	} else {
 		err = s.migrate()
@@ -151,7 +153,7 @@ func (s *Store) migrate() error {
 	if err := s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version > 10 {
+	if version > schemaVersion {
 		return core.Fail("newer_schema", "database schema is newer than this binary; upgrade the binary")
 	}
 	if version == 0 {
@@ -225,6 +227,11 @@ PRAGMA user_version=9;`); err != nil {
 ALTER TABLE checkout_rebindings ADD COLUMN common_git_dir_before TEXT NOT NULL DEFAULT '';
 ALTER TABLE checkout_rebindings ADD COLUMN common_git_dir_after TEXT NOT NULL DEFAULT '';
 PRAGMA user_version=10;`); err != nil {
+			return err
+		}
+	}
+	if version < 11 {
+		if _, err := s.DB.Exec(nativeReviewSchema); err != nil {
 			return err
 		}
 	}

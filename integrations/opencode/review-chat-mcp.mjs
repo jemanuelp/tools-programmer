@@ -3,13 +3,13 @@ import { isAbsolute } from "node:path"
 
 // One short-lived MCP transport per invocation. Only the trusted plugin runtime
 // supplies the originating session; it never comes from a model argument.
-export function callReviewMCP(executable, socket, session, method, args, timeout) {
+export function callReviewMCP(executable, socket, session, method, args, timeout, storage = false) {
   if (!isAbsolute(executable) || !/^ses_[a-zA-Z0-9]{1,120}$/.test(session)) {
     throw new Error("Invalid shared review MCP binding")
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, ["mcp", "chat-review", socket, session], {
-      stdio: ["pipe", "pipe", "ignore"], shell: false,
+    const child = spawn(executable, ["mcp", storage ? "review-storage" : "chat-review", socket, session], {
+      stdio: ["pipe", "pipe", "ignore"], shell: false, ...(storage ? { env: { LANG: "C.UTF-8" } } : {}),
     })
     let buffer = Buffer.alloc(0), size = 0, phase = 1, finished = false
     const timer = setTimeout(() => finish(), timeout)
@@ -30,7 +30,7 @@ export function callReviewMCP(executable, socket, session, method, args, timeout
     child.stdout.on("data", bytes => {
       if (finished) return
       size += bytes.length
-      if (size > 2 * 1024 * 1024) return finish()
+      if (size > (storage ? 4 : 2) * 1024 * 1024) return finish()
       buffer = Buffer.concat([buffer, bytes])
       for (let end; !finished && (end = buffer.indexOf(10)) !== -1;) {
         const line = buffer.subarray(0, end)
