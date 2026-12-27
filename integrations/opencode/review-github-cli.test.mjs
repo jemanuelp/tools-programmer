@@ -2,6 +2,21 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { createGitHubCLIRead } from "./review-github-cli.mjs"
 
+test("a project can use an explicit gh config profile without inheriting token overrides", async () => {
+  const calls = []
+  const read = createGitHubCLIRead({
+    executable: "/fixture/gh", login: "alpha", repository: "lab/alpha", configDir: "/profiles/alpha",
+    env: { HOME: "/fixture", GH_CONFIG_DIR: "/profiles/other", GH_TOKEN: "ignored" },
+    run: async (_bin, args, options) => {
+      calls.push(options.env)
+      return { stdout: args[0] === "config" ? "alpha\n" : "{}" }
+    },
+  })
+  await read("/repos/lab/alpha/pulls/1")
+  assert.equal(calls.length, 3)
+  assert.ok(calls.every(env => env.GH_CONFIG_DIR === "/profiles/alpha" && !Object.hasOwn(env, "GH_TOKEN")))
+})
+
 const repository = "owner/example"
 const endpoint = "/repos/owner/example/pulls/83"
 

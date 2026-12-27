@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { realpathSync } from "node:fs"
-import { isAbsolute } from "node:path"
+import { isAbsolute, normalize } from "node:path"
 import { createGitHubChatResolver } from "../review-chat-resolver.mjs"
 import { createGitHubCLIRead } from "../review-github-cli.mjs"
 import { reviewPlan } from "../review-dispatch.mjs"
@@ -11,6 +11,84 @@ import { createOpenCodeOwnedReview, mcpNativeReviewPersistence, parseNativeRevie
 const fullSHA = /^[a-f0-9]{40}$/
 const workerID = /^ses_[A-Za-z0-9]{1,120}$/
 const denyTools = { action: "*", resource: "*", effect: "deny" }
+
+const bindingFields = ["checkout", "project", "repository", "executable", "storageSocket", "githubCLI"]
+const cleanAbsolute = value => typeof value === "string" && isAbsolute(value) &&
+  !value.includes("\0") && normalize(value) === value
+
+export function selectNativeReviewProject(options, directory) {
+  if (!Object.hasOwn(options, "projects")) {
+    if (typeof options.checkout !== "string" || !isAbsolute(options.checkout)) {
+      throw Error("OpenCode-owned review requires an explicit local checkout")
+    }
+    return realpathSync(options.checkout) === realpathSync(directory) ? options : undefined
+  }
+  if (bindingFields.some(key => Object.hasOwn(options, key))) {
+    throw Error("Native review projects cannot be combined with single-project options")
+  }
+  if (!Array.isArray(options.projects)) throw Error("Native review projects must be an array")
+  const byCheckout = new Map()
+  const projects = new Set(), repositories = new Set(), sockets = new Set()
+  for (const entry of options.projects) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
+        Object.keys(entry).some(key => !bindingFields.includes(key)) ||
+        ![entry.checkout, entry.executable, entry.storageSocket].every(cleanAbsolute) ||
+        typeof entry.project !== "string" || !/^[A-Za-z0-9_.-]{1,128}$/.test(entry.project)) {
+      throw Error("Invalid native review project binding")
+    }
+    const githubCLI = entry.githubCLI
+    if (!githubCLI || typeof githubCLI !== "object" || Array.isArray(githubCLI) ||
+        Object.keys(githubCLI).some(key => !["executable", "login", "configDir"].includes(key))) {
+      throw Error("Every native review project needs an approved GitHub login")
+    }
+    // Validate the account/repository pair without starting the adapter.
+    createGitHubCLIRead({ ...githubCLI, repository: entry.repository })
+    const project = entry.project.toLowerCase()
+    const repository = entry.repository.toLowerCase()
+    if (byCheckout.has(entry.checkout) || projects.has(project) ||
+        repositories.has(repository) || sockets.has(entry.storageSocket)) {
+      throw Error("Native review checkouts, projects, repositories, and storage sockets must be unique")
+    }
+    byCheckout.set(entry.checkout, entry)
+    projects.add(project)
+    repositories.add(repository)
+    sockets.add(entry.storageSocket)
+  }
+  const entry = byCheckout.get(realpathSync(directory))
+  return entry && { ...entry, installedEntry: options.installedEntry }
+}
+
+export function projectBoundReviewPersistence(persistence, { project, repository }) {
+  const issuePrefix = `${repository.toLowerCase()}#`
+  function requireBinding(binding) {
+    if (binding?.project !== project || typeof binding.issue !== "string" ||
+        !binding.issue.toLowerCase().startsWith(issuePrefix)) {
+      throw Error("Review storage outside the selected project")
+    }
+  }
+  return {
+    async submit(binding, reviewers) {
+      requireBinding(binding)
+      return persistence.submit(binding, reviewers)
+    },
+    async record(item) {
+      requireBinding(item?.binding)
+      return persistence.record(item)
+    },
+    async read(binding) {
+      requireBinding(binding)
+      const saved = await persistence.read(binding)
+      requireBinding(saved?.binding)
+      return saved
+    },
+    async list(session) {
+      const bindings = await persistence.list(session)
+      if (!Array.isArray(bindings)) throw Error("Invalid project review storage response")
+      bindings.forEach(requireBinding)
+      return bindings
+    },
+  }
+}
 
 function readExactDiff(checkout, base, candidate) {
   if (!fullSHA.test(base) || !fullSHA.test(candidate)) throw Error("Expected full review revisions")
@@ -123,18 +201,18 @@ export async function installOpenCodeOwnedReview(ctx, {
 export default {
   id: "tools-programmer.review-opencode-owned",
   async setup(ctx) {
-    const { checkout, project, repository, executable, storageSocket, installedEntry, githubCLI } = ctx.options ?? {}
-    if (typeof checkout !== "string" || !isAbsolute(checkout)) {
-      throw Error("OpenCode-owned review requires an explicit local checkout")
-    }
-    if (realpathSync(checkout) !== realpathSync(ctx.location.directory)) return
+    const options = ctx.options ?? {}
+    const binding = selectNativeReviewProject(options, ctx.location.directory)
+    if (!binding) return
+    const { checkout, project, repository, executable, storageSocket, installedEntry, githubCLI } = binding
     const read = githubCLI === undefined ? undefined : createGitHubCLIRead({
-      executable: githubCLI?.executable, login: githubCLI?.login, repository,
+      executable: githubCLI?.executable, login: githubCLI?.login, configDir: githubCLI?.configDir, repository,
     })
+    const persistence = mcpNativeReviewPersistence({ executable, socket: storageSocket })
     return installOpenCodeOwnedReview(ctx, {
       resolvePR: createGitHubChatResolver({ checkout, project, repository, read }),
       readDiff: (base, candidate) => readExactDiff(checkout, base, candidate),
-      persistence: mcpNativeReviewPersistence({ executable, socket: storageSocket }),
+      persistence: Object.hasOwn(options, "projects") ? projectBoundReviewPersistence(persistence, binding) : persistence,
       installedEntry: installedEntry === true,
       onError: error => console.error(`OpenCode-owned review stopped while ${reviewFailureStage(error) ?? "watching the selector"}.`),
     })
