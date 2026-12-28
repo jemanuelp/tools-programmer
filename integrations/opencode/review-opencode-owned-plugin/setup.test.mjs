@@ -1,9 +1,32 @@
 import assert from "node:assert/strict"
-import { mkdtemp, mkdir, rm } from "node:fs/promises"
+import { realpathSync } from "node:fs"
+import { mkdtemp, mkdir, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import plugin, { projectBoundReviewPersistence, selectNativeReviewProject } from "./index.mjs"
+
+test("a symbolic-link checkout alias cannot select another project's account or storage", async t => {
+  const root = realpathSync(await mkdtemp(join(tmpdir(), "tp-review-checkout-alias-")))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const checkout = join(root, "alpha"), alias = join(root, "beta")
+  await mkdir(checkout)
+  await symlink(checkout, alias, "junction")
+  const binding = (project, directory) => ({
+    checkout: directory, project, repository: `lab/${project}`,
+    executable: join(root, "tools-programmer"), storageSocket: join(root, `${project}.sock`),
+    githubCLI: { executable: join(root, "gh"), login: project },
+  })
+  const alpha = binding("alpha", checkout), beta = binding("beta", alias)
+  for (const projects of [[alpha, beta], [beta, alpha]]) {
+    assert.throws(() => selectNativeReviewProject({ projects }, alias), /canonical checkout path/)
+    await assert.rejects(plugin.setup({ options: { projects }, location: { directory: checkout } }),
+      /canonical checkout path/)
+  }
+  assert.throws(() => selectNativeReviewProject({ projects: [beta] }, alias), /canonical checkout path/)
+  const absent = binding("beta", join(root, "not-yet-mounted"))
+  assert.equal(selectNativeReviewProject({ projects: [alpha, absent] }, checkout).project, "alpha")
+})
 
 test("an installed review plugin leaves unrelated OpenCode locations alone", async t => {
   const root = await mkdtemp(join(tmpdir(), "tp-review-location-"))
@@ -36,7 +59,7 @@ test("a mismatched storage socket cannot admit or return another project's revie
 })
 
 test("global bindings select exactly one checkout, repository, login and storage socket", async t => {
-  const root = await mkdtemp(join(tmpdir(), "tp-review-projects-"))
+  const root = realpathSync(await mkdtemp(join(tmpdir(), "tp-review-projects-")))
   t.after(() => rm(root, { recursive: true, force: true }))
   const entries = ["alpha", "beta"].map(id => ({
     checkout: join(root, id), project: id, repository: `lab/${id}`,

@@ -16,6 +16,18 @@ const bindingFields = ["checkout", "project", "repository", "executable", "stora
 const cleanAbsolute = value => typeof value === "string" && isAbsolute(value) &&
   !value.includes("\0") && normalize(value) === value
 
+function availableCanonicalCheckout(checkout) {
+  let actual
+  try { actual = realpathSync(checkout) }
+  catch (error) {
+    // Reserve the configured name but don't select an unmounted checkout.
+    if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return false
+    throw error
+  }
+  if (actual !== checkout) throw Error("Native review projects must use a canonical checkout path")
+  return true
+}
+
 export function selectNativeReviewProject(options, directory) {
   if (!Object.hasOwn(options, "projects")) {
     if (typeof options.checkout !== "string" || !isAbsolute(options.checkout)) {
@@ -49,7 +61,9 @@ export function selectNativeReviewProject(options, directory) {
         repositories.has(repository) || sockets.has(entry.storageSocket)) {
       throw Error("Native review checkouts, projects, repositories, and storage sockets must be unique")
     }
-    byCheckout.set(entry.checkout, entry)
+    // Lookup uses a physical path. Never allow a configured alias to
+    // silently fall through to another project's account and socket.
+    byCheckout.set(entry.checkout, availableCanonicalCheckout(entry.checkout) ? entry : undefined)
     projects.add(project)
     repositories.add(repository)
     sockets.add(entry.storageSocket)

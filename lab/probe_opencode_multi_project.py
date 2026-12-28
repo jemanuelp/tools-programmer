@@ -16,7 +16,7 @@ from probe_opencode_report_delivery import (
 def probe(binary, executable, temp_root):
     with tempfile.TemporaryDirectory(prefix="tp-multi-", dir=temp_root) as folder, \
             fake_provider() as (provider, calls), contextlib.ExitStack() as stack:
-        root = Path(folder)
+        root = Path(folder).resolve()
         lab = Lab(binary, root, provider)
         module = Path(__file__).resolve().parents[1] / "integrations/opencode/review-opencode-owned-plugin"
         projects = []

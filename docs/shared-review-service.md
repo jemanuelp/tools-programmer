@@ -439,8 +439,10 @@ replace its single-project `options` with `installedEntry` and `projects`:
 }
 ```
 
-Use canonical checkout paths. Checkout, project, repository and socket must
-each be unique in the list. A checkout not listed does not get the review
+Use canonical checkout paths. A symbolic-link alias in the list is rejected
+instead of falling through to a different project. An unavailable checkout
+remains inactive. Checkout, project, repository and socket must each be
+unique in the list. A checkout not listed does not get the review
 commands or tools. Each configured GitHub login is checked before and after
 metadata requests. `configDir` is optional; use a distinct preconfigured
 GitHub CLI profile when projects require different active logins. This
