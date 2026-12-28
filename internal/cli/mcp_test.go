@@ -65,6 +65,20 @@ func TestMCPValidationBeforeSideEffects(t *testing.T) {
 	}
 }
 
+func TestMCPInvalidServeOptionPreservesError(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := RunWithIO(context.Background(), []string{"mcp", "serve", "--not-a-real-option"},
+		io.NopCloser(strings.NewReader("")), &stdout, &stderr, nil)
+	var got struct{ Error core.Error }
+	if err := json.Unmarshal(stderr.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	const want = "expected: [--db PATH] mcp serve [--enable-project-registration] [--enable-issue-estimates] [--enable-issue-outcomes]"
+	if code != 1 || got.Error.Code != "invalid_input" || got.Error.Message != want || stdout.Len() != 0 {
+		t.Fatalf("exit=%d error=%+v stdout=%q", code, got.Error, stdout.String())
+	}
+}
+
 // Build the historical schema directly: opening through store.Open would migrate it.
 func mcpV2Fixture(t *testing.T, path string) {
 	t.Helper()
