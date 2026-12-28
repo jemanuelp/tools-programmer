@@ -2,6 +2,29 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { installFormSync } from "./form-sync.mjs"
 
+test("global terminal sync only refreshes the visible registered checkout", async () => {
+  let tick
+  const calls = []
+  const ctx = {
+    options: { checkouts: ["/alpha", "/beta"], terminalFormSync: true },
+    location: { directory: "/alpha" },
+    ui: { router: { current: () => ({ type: "session", sessionID: "ses_visible" }) } },
+    data: { session: { form: {
+      invalidate() {},
+      async sync(session, location) { calls.push([session, location.directory]) },
+    } } },
+  }
+  const stop = installFormSync(ctx, { schedule(fn) { tick = fn; return () => {} } })
+  try {
+    await tick()
+    ctx.location = { directory: "/unknown" }
+    await tick()
+    ctx.location = { directory: "/beta" }
+    await tick()
+    assert.deepEqual(calls, [["ses_visible", "/alpha"], ["ses_visible", "/beta"]])
+  } finally { stop() }
+})
+
 test("refreshes only the visible session in the opted-in checkout without overlapping requests", async () => {
   const calls = []
   let tick, release, stopped = false

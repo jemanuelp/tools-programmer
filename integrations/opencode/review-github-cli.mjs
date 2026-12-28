@@ -6,11 +6,12 @@ const scope = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/
 const account = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/
 const endpoint = /^\/repos\/([A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+)\/(pulls|issues)\/([1-9][0-9]*)$/
 
-export function createGitHubCLIRead({ executable, login, repository, env = process.env, run = promisify(execFile) }) {
+export function createGitHubCLIRead({ executable, login, repository, configDir, env = process.env, run = promisify(execFile) }) {
   if (typeof executable !== "string" || !isAbsolute(executable) ||
       typeof login !== "string" || !account.test(login) ||
       typeof repository !== "string" || !scope.test(repository) ||
-      [".", ".."].includes(repository.split("/")[1])) {
+      [".", ".."].includes(repository.split("/")[1]) ||
+      (configDir !== undefined && (typeof configDir !== "string" || !isAbsolute(configDir) || configDir.includes("\0")))) {
     throw Error("Expected a local GitHub CLI, approved login, and one repository")
   }
   // Use the operator's stored GitHub CLI identity; never inherit token
@@ -19,6 +20,7 @@ export function createGitHubCLIRead({ executable, login, repository, env = proce
   for (const name of ["HOME", "XDG_CONFIG_HOME", "GH_CONFIG_DIR", "PATH", "DBUS_SESSION_BUS_ADDRESS"]) {
     if (env[name]) childEnv[name] = env[name]
   }
+  if (configDir !== undefined) childEnv.GH_CONFIG_DIR = configDir
   Object.assign(childEnv, { GH_PROMPT_DISABLED: "1", LANG: "C.UTF-8" })
   async function requireApprovedAccount() {
     let result

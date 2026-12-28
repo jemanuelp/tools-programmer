@@ -395,6 +395,73 @@ Use `--installed-entry` with the local probe to verify the staged package
 actually loads in disposable OpenCode and exposes the existing chat tools
 without the legacy service.
 
+### One global OpenCode plugin for multiple projects
+
+Register each project with Tools Programmer first. Run a project-scoped
+storage service with its own Unix socket and database for each project. Keep
+the service's configured project and repository identical to the client
+binding below. This is a client-side selection feature: it does not register
+projects automatically, create services, or multiplex one storage socket.
+
+Stage the native plugin with `integration prepare-review-opencode` as above.
+In the global `opencode.json`, use **one** entry for that staged package and
+replace its single-project `options` with `installedEntry` and `projects`:
+
+```json
+{
+  "installedEntry": true,
+  "projects": [
+    {
+      "checkout": "/absolute/checkouts/alpha",
+      "project": "alpha",
+      "repository": "OWNER/alpha",
+      "executable": "/absolute/bin/tools-programmer",
+      "storageSocket": "/run/reviews-alpha/chat.sock",
+      "githubCLI": {
+        "executable": "/usr/bin/gh",
+        "login": "alpha-reviewer",
+        "configDir": "/absolute/gh-profiles/alpha"
+      }
+    },
+    {
+      "checkout": "/absolute/checkouts/beta",
+      "project": "beta",
+      "repository": "OWNER/beta",
+      "executable": "/absolute/bin/tools-programmer",
+      "storageSocket": "/run/reviews-beta/chat.sock",
+      "githubCLI": {
+        "executable": "/usr/bin/gh",
+        "login": "beta-reviewer",
+        "configDir": "/absolute/gh-profiles/beta"
+      }
+    }
+  ]
+}
+```
+
+Use canonical checkout paths. A symbolic-link alias in the list is rejected
+instead of falling through to a different project. An unavailable checkout
+remains inactive. Checkout, project, repository and socket must each be
+unique in the list. A checkout not listed does not get the review
+commands or tools. Each configured GitHub login is checked before and after
+metadata requests. `configDir` is optional; use a distinct preconfigured
+GitHub CLI profile when projects require different active logins. This
+configuration never transfers credentials or GitHub writes between projects.
+
+For optional terminal form sync, point the global `cli.json` at the same
+staged package and use `{"terminalFormSync":true,"checkouts":["/absolute/checkouts/alpha","/absolute/checkouts/beta"]}`
+as its `options`. Omit unrelated checkouts and keep the server and terminal
+lists aligned. The original single-checkout settings remain supported; do not
+combine `checkout` and `checkouts` in the terminal or `projects` and
+single-project fields in the server entry.
+
+Verify isolation in disposable OpenCode:
+
+```sh
+python3 lab/probe_opencode_multi_project.py \
+  --opencode /absolute/bin/opencode --tools-programmer /absolute/bin/tools-programmer
+```
+
 ### Prepare maintenance for the older installed service
 
 An older installation may not match the current service source. Do not

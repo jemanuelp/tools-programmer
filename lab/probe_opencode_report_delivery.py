@@ -224,14 +224,14 @@ def has_assistant_reply(messages, text):
 
 
 @contextlib.contextmanager
-def review_storage_service(root, lab, executable, db):
+def review_storage_service(root, lab, executable, db, project="fixture", repository="lab/fixture"):
     script = Path(__file__).resolve().with_name("opencode_review_storage_fixture.mjs")
     socket_path = root / "storage.sock"
     node = shutil.which("node")
     if not node:
         raise RuntimeError("The MCP storage probe needs a local Node executable")
     process = subprocess.Popen(
-        [node, script, socket_path, executable, db], cwd=root, env=lab.env,
+        [node, script, socket_path, executable, db, project, repository], cwd=root, env=lab.env,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
@@ -511,14 +511,14 @@ def plugin_proof(binary, temp_root, executable):
     print("OpenCode with MCP persistence: unique full and partial origin reports, recovery without redispatch, and invalid evidence rejected")
 
 
-def fake_github_cli(root, env):
+def fake_github_cli(root, env, repository="lab/fixture", login="fixture", config_dir=None):
     def git(*args):
         return subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                                "-c", "commit.gpgsign=false", *args], cwd=root, env=env, check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
 
     git("init", "-q")
-    git("remote", "add", "origin", "https://github.com/lab/fixture.git")
+    git("remote", "add", "origin", f"https://github.com/{repository}.git")
     tracked = root / "demo.txt"
     tracked.write_text("old\n")
     git("add", "demo.txt")
@@ -528,28 +528,31 @@ def fake_github_cli(root, env):
     git("commit", "-qam", "Fixture head")
     head = git("rev-parse", "HEAD")
     metadata = {
-        "repos/lab/fixture/pulls/83": {
+        f"repos/{repository}/pulls/83": {
             "number": 83, "body": "Closes #1",
-            "base": {"repo": {"full_name": "lab/fixture"}, "sha": base},
+            "base": {"repo": {"full_name": repository}, "sha": base},
             "head": {"sha": head},
         },
-        "repos/lab/fixture/issues/1": {
-            "number": 1, "repository_url": "https://api.github.com/repos/lab/fixture",
+        f"repos/{repository}/issues/1": {
+            "number": 1, "repository_url": f"https://api.github.com/repos/{repository}",
             "body": "## Acceptance criteria\n- Review the synthetic change.\n",
         },
     }
     fake = root / "fixture-gh"
     fake.write_text(
-        "#!/usr/bin/python3\nimport json, sys\n"
+        "#!/usr/bin/python3\nimport json, os, sys\n"
         f"responses = {metadata!r}\n"
+        f"expected_profile = {str(config_dir) if config_dir is not None else None!r}\n"
+        "if expected_profile is not None and os.environ.get('GH_CONFIG_DIR') != expected_profile: raise SystemExit(1)\n"
         "args = sys.argv[1:]\n"
-        "if args == ['config', 'get', 'user', '--host', 'github.com']: print('fixture')\n"
+        f"if args == ['config', 'get', 'user', '--host', 'github.com']: print({login!r})\n"
         "elif args[:-1] == ['api', '--hostname', 'github.com', '--method', 'GET'] and args[-1] in responses:\n"
         "    print(json.dumps(responses[args[-1]]))\n"
         "else: raise SystemExit('Unexpected GitHub CLI request')\n"
     )
     fake.chmod(0o700)
-    return {"executable": str(fake), "login": "fixture"}
+    return {"executable": str(fake), "login": login,
+            **({"configDir": str(config_dir)} if config_dir is not None else {})}
 
 
 def installed_entry_proof(binary, temp_root, executable):
