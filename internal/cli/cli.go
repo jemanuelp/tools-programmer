@@ -16,6 +16,7 @@ import (
 	"tools-programmer/internal/gitidentity"
 	"tools-programmer/internal/mcpinstall"
 	"tools-programmer/internal/mcpserver"
+	"tools-programmer/internal/reviewonboarding"
 	"tools-programmer/internal/service"
 	"tools-programmer/internal/skillsync"
 	"tools-programmer/internal/store"
@@ -37,7 +38,9 @@ integration start-review-service (enable and start the provisioned system unit)
 integration info (read embedded capability/build/bundle identity; no installation or database)
 sync            opencode|opencode-v2 [--opencode-bin ABSOLUTE_PATH]
                 (bounded installed-host preflight, then skill/integration/MCP setup; V2 bundle pending #61)
-mcp serve       [--enable-project-registration] [--enable-issue-estimates] [--enable-issue-outcomes] (stdio MCP; existing database)
+mcp serve       [--enable-project-registration] [--enable-issue-estimates] [--enable-issue-outcomes] [--review-onboarding-socket PATH] (stdio MCP; existing database)
+review-onboarding serve --manifest PATH
+review-onboarding approve --manifest PATH --plan-id ID
 mcp install     opencode (register this executable; no database open or gh)
 project add     --name NAME --repo [HOST/]OWNER/REPO --github-login LOGIN --git-name NAME --git-email EMAIL [--path DIR] [--allow-no-checks]
 project bind    --project NAME --repo [HOST/]OWNER/REPO --github-login LOGIN --git-name NAME --git-email EMAIL
@@ -141,6 +144,14 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 		return emit(nil, core.Fail("invalid_input", "expected command and subcommand; use --help"))
 	}
 	command := remaining[0] + " " + remaining[1]
+	if command == "review-onboarding serve" || command == "review-onboarding approve" {
+		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
+			fmt.Fprintln(out, "review-onboarding serve --manifest PATH\nreview-onboarding approve --manifest PATH --plan-id ID")
+			return 0
+		}
+		data, err := runReviewHelper(ctx, remaining[1], remaining[2:])
+		return emit(data, err)
+	}
 	if command == "backend install" || command == "backend uninstall" {
 		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
 			fmt.Fprintln(out, "backend install --preview [--backup-dir PATH] [--sudo-lsof]\nbackend install --session ID --directory PATH [--backup-dir PATH] [--sudo-lsof]\nbackend uninstall")
@@ -284,10 +295,19 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 			enabled := flags.Bool("enable-project-registration", false, "allow explicit local project declarations")
 			estimates := flags.Bool("enable-issue-estimates", false, "expose local issue estimate proposals")
 			outcomes := flags.Bool("enable-issue-outcomes", false, "expose explicit local issue outcomes; not assignment consent")
+			onboarding := flags.String("review-onboarding-socket", "", "explicit operator-managed Unix socket for review project onboarding")
 			if err := flags.Parse(remaining[2:]); err != nil || len(flags.Args()) != 0 {
 				return emit(nil, core.Fail("invalid_input", "expected: [--db PATH] mcp serve [--enable-project-registration] [--enable-issue-estimates] [--enable-issue-outcomes]"))
 			}
-			if err := serveMCP(ctx, *dbPath, in, out, mcpserver.Options{EnableProjectRegistration: *enabled, EnableIssueEstimates: *estimates, EnableIssueOutcomes: *outcomes}); err != nil {
+			options := mcpserver.Options{EnableProjectRegistration: *enabled, EnableIssueEstimates: *estimates, EnableIssueOutcomes: *outcomes}
+			if *onboarding != "" {
+				client, err := reviewonboarding.NewClient(*onboarding)
+				if err != nil {
+					return emit(nil, core.Fail("review_onboarding_unavailable", err.Error()))
+				}
+				options.ReviewOnboarding = client
+			}
+			if err := serveMCP(ctx, *dbPath, in, out, options); err != nil {
 				return emit(nil, err)
 			}
 			return 0

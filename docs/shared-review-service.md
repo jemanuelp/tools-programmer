@@ -462,6 +462,10 @@ python3 lab/probe_opencode_multi_project.py \
   --opencode /absolute/bin/opencode --tools-programmer /absolute/bin/tools-programmer
 ```
 
+For onboarding through an operator-owned, unprivileged helper, see
+[MCP project onboarding](review-project-onboarding.md). The helper is opt-in
+and does not replace an existing system review service.
+
 ### Prepare maintenance for the older installed service
 
 An older installation may not match the current service source. Do not

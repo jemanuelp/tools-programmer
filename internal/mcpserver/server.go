@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"tools-programmer/internal/core"
+	"tools-programmer/internal/reviewonboarding"
 	"tools-programmer/internal/service"
 	"tools-programmer/internal/store"
 )
@@ -41,6 +42,7 @@ type Options struct {
 	EnableProjectRegistration bool
 	EnableIssueEstimates      bool
 	EnableIssueOutcomes       bool
+	ReviewOnboarding          reviewonboarding.Backend
 }
 
 func New(db *store.Store, options ...Options) *mcp.Server {
@@ -101,6 +103,9 @@ func New(db *store.Store, options ...Options) *mcp.Server {
 	}
 	if enabled {
 		addProjectRegistration(s, db)
+	}
+	if len(options) > 0 && options[0].ReviewOnboarding != nil {
+		addReviewOnboarding(s, options[0].ReviewOnboarding)
 	}
 	return s
 }
