@@ -61,6 +61,10 @@ type preflightSteps interface {
 	Preflight(context.Context, Binding) error
 }
 
+type scopeReservation interface {
+	Reserve(Binding, string) (release func() error, err error)
+}
+
 type Coordinator struct {
 	db       *sql.DB
 	projects map[string]Plan
@@ -231,9 +235,16 @@ func (c *Coordinator) Apply(ctx context.Context, id string) (Status, error) {
 	if current.State != "approved" {
 		return c.Status(ctx, id)
 	}
+	release := func() error { return nil }
+	if reserver, ok := c.steps.(scopeReservation); ok {
+		release, err = reserver.Reserve(p.Binding, id)
+		if err != nil {
+			return Status{}, err
+		}
+	}
 	if checker, ok := c.steps.(preflightSteps); ok {
 		if err := checker.Preflight(ctx, p.Binding); err != nil {
-			return Status{}, err
+			return Status{}, errors.Join(err, release())
 		}
 	}
 	claim, err := c.db.ExecContext(ctx, `UPDATE review_onboarding SET state='applying'
@@ -248,6 +259,9 @@ func (c *Coordinator) Apply(ctx context.Context, id string) (Status, error) {
 		return Status{}, err
 	}
 	if n != 1 {
+		if err := release(); err != nil {
+			return Status{}, err
+		}
 		status, err := c.Status(ctx, id)
 		if err == nil && status.State == "approved" {
 			return Status{}, errors.New("another onboarding operation for this configuration needs reconciliation")
@@ -279,7 +293,10 @@ func (c *Coordinator) Apply(ctx context.Context, id string) (Status, error) {
 		}
 	}
 	_, err = c.db.ExecContext(ctx, `UPDATE review_onboarding SET state='complete',step='' WHERE id=?`, id)
-	return Status{ID: id, State: "complete", Completed: "verify", Verified: true}, err
+	if err != nil {
+		return Status{}, err
+	}
+	return Status{ID: id, State: "complete", Completed: "verify", Verified: true}, release()
 }
 
 // RestoreCompleted restores only the disposable process resource (a listener),

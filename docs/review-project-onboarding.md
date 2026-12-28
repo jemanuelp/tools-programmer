@@ -48,11 +48,12 @@ repeated apply does not reprovision it.
 opts in to a helper that is **already running**. The path is process
 configuration, not a model-supplied argument. Use an operator-owned socket
 directory that is not writable by MCP clients, and give only the intended
-clients socket access. The bundled helper runs without root, under the same
-local account as OpenCode. Its private Unix sockets are not isolation between
-processes running as that same user. The MCP process cannot request shell
-commands, access another project's helper, or grant itself approval through
-this protocol.
+clients socket access. On Linux, run the helper as a dedicated unprivileged
+operator account, **not** as the OpenCode/MCP account. The helper control
+socket checks the kernel-reported peer UID and accepts only the manifest's
+`client_uid`, which must differ from the operator UID. Never give that client
+account access to the operator account, its approval command, or its private
+manifest and ledger.
 
 Run one helper per newly onboarded project, using a distinct private state
 directory (mode `0700`) and separate control and storage sockets. The helper
@@ -71,7 +72,8 @@ exact configuration bytes you reviewed:
 ```json
 {
   "state_directory": "/absolute/private/demo",
-  "helper_socket": "/absolute/private/demo/onboarding.sock",
+  "helper_socket": "/absolute/group-access/demo/onboarding.sock",
+  "client_uid": 1001,
   "binding": {
     "project": "demo",
     "repository": "OWNER/REPO",
@@ -80,8 +82,8 @@ exact configuration bytes you reviewed:
     "git_email": "expected@example.com",
     "checkout": "/absolute/canonical/checkout",
     "database": "/absolute/private/demo/history.db",
-    "storage_socket": "/absolute/private/demo/storage.sock",
-    "opencode_config": "/absolute/private/opencode.json",
+    "storage_socket": "/absolute/group-access/demo/storage.sock",
+    "opencode_config": "/absolute/operator-managed/opencode.json",
     "config_sha256": "<reviewed configuration SHA-256>",
     "plugin": "/absolute/plugin-bundle/review-opencode-owned-plugin",
     "client": "/absolute/bin/tools-programmer",
@@ -106,8 +108,16 @@ metadata. Do not put credentials in the manifest.
    preserves unrelated JSONC fields and comments. It verifies the exact entry
    and a storage read, not whether OpenCode has already reloaded plugins.
 
-Do not edit the config concurrently with an apply. Other helper processes
-serialize through its lock; unrelated editors do not participate. An
-interrupted plan stays claimed. Keep its ledger, backup, and any partially
-created files, and reconcile manually; do not remove the lock or recreate the
-ledger to force a retry. The helper never restores a database or starts reviewers.
+Keep the manifest, ledger and database in operator-only directories. Put the
+control and storage socket paths in an operator-owned setgid directory
+traversable by the intended client group (for example, mode `2750`). Keep the
+managed OpenCode configuration in an operator-owned directory, readable but
+not writable by OpenCode. The sockets and published configuration allow
+group access; do not grant the client group write access to their directories.
+
+Do not edit the config concurrently with an apply. Helpers targeting the same
+configuration acquire its shared reservation **before** registering a project
+or provisioning storage, even when their ledgers differ. An interrupted or
+uncertain apply retains that reservation. Keep the ledger, backup, reservation,
+and partially created files for operator reconciliation; do not remove them
+to force a retry. The helper never restores a database or starts reviewers.

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,7 +38,7 @@ func TestReviewHelperDoesNotReplaceConfigurationDuringAnotherUpdate(t *testing.T
 	}
 	b := reviewonboarding.Binding{Config: config, ConfigSHA: fmt.Sprintf("%x", sha256.Sum256(source)),
 		Project: "fixture", Plugin: pkg, Repository: "lab/fixture"}
-	if err := (&localReviewSteps{state: root}).Configure(context.Background(), b); err == nil {
+	if _, err := (&localReviewSteps{state: root}).Reserve(b, "competing-plan"); err == nil {
 		t.Fatal("configuration changed despite a competing update")
 	}
 	actual, err := os.ReadFile(config)
@@ -48,10 +50,71 @@ func TestReviewHelperDoesNotReplaceConfigurationDuringAnotherUpdate(t *testing.T
 	}
 }
 
+type reservedFixtureSteps struct {
+	*localReviewSteps
+	writes int
+}
+
+func (s *reservedFixtureSteps) Preflight(context.Context, reviewonboarding.Binding) error { return nil }
+func (s *reservedFixtureSteps) Register(context.Context, reviewonboarding.Binding) error {
+	s.writes++
+	return errors.New("registration outcome unknown")
+}
+
+func TestReviewHelpersWithSeparateLedgersShareUncertainReservation(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux ownership checks")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(root, "opencode.json")
+	if err := os.WriteFile(config, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	makePlan := func(project string) (*reviewonboarding.Coordinator, reviewonboarding.Plan, *reservedFixtureSteps) {
+		t.Helper()
+		db, err := sql.Open("sqlite", filepath.Join(root, project+".ledger"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { db.Close() })
+		steps := &reservedFixtureSteps{localReviewSteps: &localReviewSteps{state: root}}
+		b := reviewonboarding.Binding{Project: project, Repository: "lab/" + project, Login: project, Checkout: root, Config: config,
+			Database: filepath.Join(root, project+".db"), Socket: filepath.Join(root, project+".sock")}
+		c, err := reviewonboarding.NewCoordinator(db, []reviewonboarding.Binding{b}, steps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := c.Plan(ctx, project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Approve(ctx, p.ID); err != nil {
+			t.Fatal(err)
+		}
+		return c, p, steps
+	}
+	alpha, a, alphaSteps := makePlan("alpha")
+	beta, b, betaSteps := makePlan("beta")
+	if state, err := alpha.Apply(ctx, a.ID); err != nil || state.State != "uncertain" || alphaSteps.writes != 1 {
+		t.Fatalf("first operation: %+v, %v", state, err)
+	}
+	if _, err := beta.Apply(ctx, b.ID); err == nil || betaSteps.writes != 0 {
+		t.Fatalf("second helper passed reservation: %v, writes=%d", err, betaSteps.writes)
+	}
+	lock, err := os.ReadFile(config + ".review-onboarding.lock")
+	if err != nil || string(lock) != a.ID+"\n" {
+		t.Fatalf("uncertainty reservation not retained: %v", err)
+	}
+}
+
 func TestOperatorHelperOnboardsAndRestoresProject(t *testing.T) {
 	binary := os.Getenv("TOOLS_PROGRAMMER_TEST_BINARY")
-	if testing.Short() || binary == "" || runtime.GOOS == "windows" || os.Getuid() <= 0 {
-		t.Skip("requires the built binary and an unprivileged Unix user")
+	if testing.Short() || binary == "" || runtime.GOOS != "linux" || os.Getuid() <= 0 {
+		t.Skip("requires the built binary and an unprivileged Linux user")
 	}
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -93,7 +156,7 @@ func TestOperatorHelperOnboardsAndRestoresProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := filepath.Join(root, "manifest.json")
-	config := reviewHelperManifest{Binding: b, State: root, Socket: filepath.Join(root, "helper.sock")}
+	config := reviewHelperManifest{Binding: b, State: root, Socket: filepath.Join(root, "helper.sock"), ClientUID: os.Getuid() + 1}
 	raw, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
@@ -101,34 +164,94 @@ func TestOperatorHelperOnboardsAndRestoresProject(t *testing.T) {
 	if err := os.WriteFile(manifest, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	start := func() (*exec.Cmd, *reviewonboarding.Client) {
+	sameUser := config
+	sameUser.ClientUID = os.Getuid()
+	untrusted, err := json.Marshal(sameUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifest, untrusted, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, binary, "review-onboarding", "serve", "--manifest", manifest)
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err == nil || !bytes.Contains(out, []byte("invalid operator manifest")) {
+		t.Fatalf("same-UID deployment not refused: %s %v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "onboarding.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid manifest created a ledger: %v", err)
+	}
+	if err := os.WriteFile(manifest, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	start := func() (func(), *reviewonboarding.Client) {
 		t.Helper()
-		cmd := exec.CommandContext(ctx, binary, "review-onboarding", "serve", "--manifest", manifest)
-		cmd.Env = env
-		if err := cmd.Start(); err != nil {
+		ledger := filepath.Join(root, "onboarding.db")
+		if err := helperCreate(ledger, nil); err != nil && !errors.Is(err, os.ErrExist) {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { cmd.Process.Kill(); _ = cmd.Wait() })
-		deadline := time.Now().Add(4 * time.Second)
-		for time.Now().Before(deadline) {
-			if client, err := reviewonboarding.NewClient(config.Socket); err == nil {
-				return cmd, client
+		db, err := sql.Open("sqlite", ledger)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db.SetMaxOpenConns(1)
+		steps := &localReviewSteps{state: root}
+		c, err := reviewonboarding.NewCoordinator(db, []reviewonboarding.Binding{b}, steps)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := c.Plan(ctx, b.Project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RestoreCompleted(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		listener, err := helperListen(config.Socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := onboardingServer(c, config.ClientUID)
+		// Exercise the real peer gate first, before simulating the dedicated
+		// client UID for the positive path on this unprivileged test runner.
+		done := make(chan struct{})
+		control, err := reviewonboarding.NewClient(config.Socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { defer close(done); _ = server.Serve(listener) }()
+		if _, err := control.Plan(ctx, b.Project); err == nil {
+			t.Fatal("same-UID client crossed the operator boundary")
+		}
+		_ = server.Close()
+		<-done
+		listener, err = helperListen(config.Socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server = onboardingServer(c, config.ClientUID)
+		server.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+			return context.WithValue(ctx, onboardingPeerKey{}, config.ClientUID)
+		}
+		done = make(chan struct{})
+		go func() { defer close(done); _ = server.Serve(listener) }()
+		stopped := false
+		stop := func() {
+			if stopped {
+				return
 			}
-			time.Sleep(15 * time.Millisecond)
+			stopped = true
+			_ = server.Shutdown(ctx)
+			<-done
+			if steps.storage != nil {
+				_ = steps.storage.Close()
+			}
+			_ = db.Close()
 		}
-		t.Fatal("helper socket unavailable")
-		return nil, nil
+		t.Cleanup(stop)
+		return stop, control
 	}
-	stop := func(cmd *exec.Cmd) {
-		t.Helper()
-		if err := cmd.Process.Signal(os.Interrupt); err != nil {
-			t.Fatal(err)
-		}
-		if err := cmd.Wait(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	helper, control := start()
+	stopHelper, _ := start()
 	mcpDB := filepath.Join(root, "mcp.db")
 	local, err := store.Open(mcpDB)
 	if err != nil {
@@ -185,8 +308,8 @@ func TestOperatorHelperOnboardsAndRestoresProject(t *testing.T) {
 		t.Fatalf("backup differs: %v", err)
 	}
 
-	stop(helper)
-	restarted, control := start()
+	stopHelper()
+	stopRestarted, control := start()
 	state, err = control.Status(ctx, plan.ID)
 	if err != nil || state.State != "complete" || !state.Verified {
 		t.Fatalf("restore: %+v %v", state, err)
@@ -230,5 +353,5 @@ func TestOperatorHelperOnboardsAndRestoresProject(t *testing.T) {
 	if err := db.DB.QueryRow(`SELECT count(*) FROM native_review_results WHERE session='ses_fixture' AND reviewer='review/test'`).Scan(&results); err != nil || results != 1 {
 		t.Fatalf("real review result not persisted: %d %v", results, err)
 	}
-	stop(restarted)
+	stopRestarted()
 }

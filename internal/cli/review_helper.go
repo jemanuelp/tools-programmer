@@ -28,9 +28,10 @@ import (
 )
 
 type reviewHelperManifest struct {
-	Binding reviewonboarding.Binding `json:"binding"`
-	State   string                   `json:"state_directory"`
-	Socket  string                   `json:"helper_socket"`
+	Binding   reviewonboarding.Binding `json:"binding"`
+	State     string                   `json:"state_directory"`
+	Socket    string                   `json:"helper_socket"`
+	ClientUID int                      `json:"client_uid"`
 }
 
 type localReviewSteps struct {
@@ -38,7 +39,31 @@ type localReviewSteps struct {
 	storage *http.Server
 }
 
+type onboardingPeerKey struct{}
+
+func onboardingServer(backend reviewonboarding.Backend, clientUID int) *http.Server {
+	handler := reviewonboarding.Handler(backend)
+	return &http.Server{
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return context.WithValue(ctx, onboardingPeerKey{}, helperPeerUID(conn))
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			uid, ok := r.Context().Value(onboardingPeerKey{}).(int)
+			if !ok || uid != clientUID || uid <= 0 || uid == os.Geteuid() {
+				http.Error(w, "onboarding client identity not authorized", http.StatusForbidden)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		}),
+		ReadTimeout: 10 * time.Second, WriteTimeout: 50 * time.Second,
+	}
+}
+
 func helperRead(path string, limit int64) ([]byte, error) {
+	return helperReadMode(path, limit, 0077)
+}
+
+func helperReadMode(path string, limit int64, forbidden os.FileMode) ([]byte, error) {
 	if !helperAbsolute(path) {
 		return nil, errors.New("expected a clean absolute file path")
 	}
@@ -47,7 +72,7 @@ func helperRead(path string, limit int64) ([]byte, error) {
 		return nil, errors.New("expected a canonical file")
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > limit {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&forbidden != 0 || info.Size() > limit || !helperOwned(info) {
 		return nil, errors.New("expected a bounded private regular file")
 	}
 	f, err := os.Open(path)
@@ -60,6 +85,37 @@ func helperRead(path string, limit int64) ([]byte, error) {
 		return nil, errors.New("file exceeds size bound or could not be read")
 	}
 	return data, nil
+}
+
+func helperOwned(info os.FileInfo) bool {
+	uid, ok := helperOwner(info)
+	return ok && uid == os.Geteuid()
+}
+
+// All ancestors must be controlled by root or the helper, never the MCP
+// account. A trusted sticky ancestor (e.g. /tmp) protects its owned child.
+func trustedHelperDirectory(path string) bool {
+	actual, err := filepath.EvalSymlinks(path)
+	if err != nil || actual != path || !helperAbsolute(path) {
+		return false
+	}
+	first := true
+	for {
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+		uid, ok := helperOwner(info)
+		if !ok || (first && uid != os.Geteuid()) || (uid != 0 && uid != os.Geteuid()) ||
+			(info.Mode().Perm()&0022 != 0 && (first || info.Mode()&os.ModeSticky == 0)) {
+			return false
+		}
+		parent := filepath.Dir(path)
+		if parent == path {
+			return true
+		}
+		path, first = parent, false
+	}
 }
 
 func helperAbsolute(path string) bool {
@@ -96,7 +152,7 @@ func helperClient(b reviewonboarding.Binding) mcpinstall.ReviewClientBinding {
 }
 
 func reviewedConfig(b reviewonboarding.Binding) ([]byte, []byte, error) {
-	source, err := helperRead(b.Config, 1<<20)
+	source, err := helperReadMode(b.Config, 1<<20, 0037)
 	if err != nil || fmt.Sprintf("%x", sha256.Sum256(source)) != b.ConfigSHA {
 		return nil, nil, errors.New("OpenCode configuration does not match the reviewed bytes")
 	}
@@ -192,14 +248,14 @@ func localReviewStorage(b reviewonboarding.Binding) http.HandlerFunc {
 }
 
 func helperListen(path string) (*net.UnixListener, error) {
-	if !helperAbsolute(path) || !privateDirectory(filepath.Dir(path)) {
-		return nil, errors.New("socket requires a canonical private directory")
+	if !helperAbsolute(path) || !trustedHelperDirectory(filepath.Dir(path)) {
+		return nil, errors.New("socket requires a trusted operator-owned directory")
 	}
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(path, 0600); err != nil {
+	if err := os.Chmod(path, 0660); err != nil {
 		listener.Close()
 		return nil, err
 	}
@@ -263,12 +319,34 @@ func (s *localReviewSteps) Probe(ctx context.Context, b reviewonboarding.Binding
 	return nil
 }
 
-func (s *localReviewSteps) Configure(ctx context.Context, b reviewonboarding.Binding) error {
-	lock := b.Config + ".review-onboarding.lock"
-	if err := helperCreate(lock, nil); err != nil {
-		return errors.New("another configuration update needs reconciliation")
+func (s *localReviewSteps) Reserve(b reviewonboarding.Binding, id string) (func() error, error) {
+	if !trustedHelperDirectory(filepath.Dir(b.Config)) {
+		return nil, errors.New("configuration directory must be operator-owned")
 	}
-	defer os.Remove(lock)
+	lock := b.Config + ".review-onboarding.lock"
+	if err := helperCreate(lock, []byte(id+"\n")); err != nil {
+		return nil, errors.New("another configuration update needs reconciliation")
+	}
+	if err := syncHelperDirectory(filepath.Dir(lock)); err != nil {
+		return nil, err
+	}
+	return func() error {
+		if err := os.Remove(lock); err != nil {
+			return err
+		}
+		return syncHelperDirectory(filepath.Dir(lock))
+	}, nil
+}
+
+func syncHelperDirectory(path string) error {
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
+func (s *localReviewSteps) Configure(ctx context.Context, b reviewonboarding.Binding) error {
 	source, next, err := reviewedConfig(b)
 	if err != nil {
 		return err
@@ -282,10 +360,10 @@ func (s *localReviewSteps) Configure(ctx context.Context, b reviewonboarding.Bin
 	}
 	defer os.Remove(f.Name())
 	_, err = f.Write(next)
-	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+	if err := errors.Join(err, f.Chmod(0640), f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	current, err := helperRead(b.Config, 1<<20)
+	current, err := helperReadMode(b.Config, 1<<20, 0037)
 	if err != nil || !bytes.Equal(current, source) {
 		return errors.New("OpenCode configuration changed while preparing the update")
 	}
@@ -295,15 +373,11 @@ func (s *localReviewSteps) Configure(ctx context.Context, b reviewonboarding.Bin
 	if err := os.Rename(f.Name(), b.Config); err != nil {
 		return err
 	}
-	parent, err := os.Open(filepath.Dir(b.Config))
-	if err != nil {
-		return err
-	}
-	return errors.Join(parent.Sync(), parent.Close())
+	return syncHelperDirectory(filepath.Dir(b.Config))
 }
 
 func (s *localReviewSteps) Verify(ctx context.Context, b reviewonboarding.Binding) error {
-	raw, err := helperRead(b.Config, 1<<20)
+	raw, err := helperReadMode(b.Config, 1<<20, 0037)
 	if err != nil {
 		return err
 	}
@@ -318,7 +392,7 @@ func runReviewHelper(ctx context.Context, action string, args []string) (any, er
 	f.SetOutput(io.Discard)
 	manifest := f.String("manifest", "", "private operator manifest")
 	id := f.String("plan-id", "", "exact separate operator approval")
-	if f.Parse(args) != nil || f.NArg() != 0 || (action == "approve") != (*id != "") || os.Getuid() == 0 {
+	if f.Parse(args) != nil || f.NArg() != 0 || (action == "approve") != (*id != "") || os.Getuid() <= 0 || os.Getuid() != os.Geteuid() {
 		return nil, core.Fail("invalid_input", "expected an unprivileged review-onboarding serve or approve command; see --help")
 	}
 	raw, err := helperRead(*manifest, 16<<10)
@@ -328,7 +402,8 @@ func runReviewHelper(ctx context.Context, action string, args []string) (any, er
 	var config reviewHelperManifest
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if d.Decode(&config) != nil || d.Decode(new(any)) != io.EOF || !privateDirectory(config.State) {
+	if d.Decode(&config) != nil || d.Decode(new(any)) != io.EOF || config.ClientUID <= 0 || config.ClientUID == os.Getuid() ||
+		!trustedHelperDirectory(filepath.Dir(*manifest)) || !privateDirectory(config.State) || !trustedHelperDirectory(config.State) {
 		return nil, core.Fail("review_onboarding", "invalid operator manifest or private state directory")
 	}
 	b := config.Binding
@@ -337,8 +412,9 @@ func runReviewHelper(ctx context.Context, action string, args []string) (any, er
 		!helperAbsolute(b.Plugin) || filepath.Base(b.Plugin) != "review-opencode-owned-plugin" ||
 		!helperAbsolute(b.Client) || !helperAbsolute(b.GitHubCLI) ||
 		(b.Profile != "" && !helperAbsolute(b.Profile)) || !helperAbsolute(config.Socket) ||
-		!privateDirectory(filepath.Dir(config.Socket)) || !privateDirectory(filepath.Dir(b.Socket)) ||
-		!privateDirectory(filepath.Dir(b.Database)) {
+		!trustedHelperDirectory(filepath.Dir(config.Socket)) || !trustedHelperDirectory(filepath.Dir(b.Socket)) ||
+		!trustedHelperDirectory(filepath.Dir(b.Config)) ||
+		!privateDirectory(filepath.Dir(b.Database)) || !trustedHelperDirectory(filepath.Dir(b.Database)) {
 		return nil, core.Fail("review_onboarding", "incomplete operator binding")
 	}
 	ledger := filepath.Join(config.State, "onboarding.db")
@@ -357,7 +433,7 @@ func runReviewHelper(ctx context.Context, action string, args []string) (any, er
 	}
 	// The ledger can grow; check its metadata rather than reading its bytes.
 	info, err := os.Lstat(ledger)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || !helperOwned(info) {
 		return nil, core.Fail("review_onboarding", "unsafe onboarding ledger")
 	}
 	db, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: ledger}).String())
@@ -390,7 +466,7 @@ func runReviewHelper(ctx context.Context, action string, args []string) (any, er
 			return nil, core.Fail("review_onboarding", "completed storage service could not be restored")
 		}
 	}
-	server := &http.Server{Handler: reviewonboarding.Handler(coordinator), ReadTimeout: 10 * time.Second, WriteTimeout: 50 * time.Second}
+	server := onboardingServer(coordinator, config.ClientUID)
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
 	select {
