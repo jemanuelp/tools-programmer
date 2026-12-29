@@ -53,12 +53,15 @@ func readReviewFleet(path string) (reviewFleetRegistry, error) {
 		len(registry.Projects) == 0 || len(registry.Projects) > 128 || path == registry.Socket {
 		return registry, invalid
 	}
-	files := map[string]bool{path: true, registry.Socket: true}
+	if path == fleetSocketLock(registry.Socket) {
+		return registry, invalid
+	}
+	files := map[string]bool{path: true, registry.Socket: true, fleetSocketLock(registry.Socket): true}
 	projects, repos := map[string]bool{}, map[string]bool{}
 	for i, entry := range registry.Projects {
 		b := entry.Binding
 		project, repo := strings.ToLower(b.Project), strings.ToLower(b.Repository)
-		if _, err := reviewonboarding.ConfiguredPlan(b); err != nil || projects[project] || repos[repo] {
+		if _, err := reviewonboarding.FleetConfiguredPlan(b, entry.ClientUID); err != nil || projects[project] || repos[repo] {
 			return registry, invalid
 		}
 		projects[project], repos[repo] = true, true
@@ -85,7 +88,7 @@ func readReviewFleet(path string) (reviewFleetRegistry, error) {
 			}
 		}
 		ledger, backup := filepath.Join(entry.State, "onboarding.db"), filepath.Join(entry.State, "opencode.before.json")
-		for _, file := range []string{b.Config, b.Config + ".review-onboarding.lock", b.Socket, b.Database, ledger, backup,
+		for _, file := range []string{b.Config, b.Config + ".review-onboarding.lock", b.Socket, fleetSocketLock(b.Socket), b.Database, ledger, backup,
 			b.Database + "-wal", b.Database + "-shm", b.Database + "-journal", ledger + "-wal", ledger + "-shm", ledger + "-journal"} {
 			if files[file] {
 				return registry, invalid
@@ -139,12 +142,12 @@ func openFleetProject(entry reviewFleetEntry) (*reviewFleetProject, error) {
 	}
 	db.SetMaxOpenConns(1)
 	steps := &localReviewSteps{state: entry.State, clientUID: entry.ClientUID}
-	plan, err := reviewonboarding.ConfiguredPlan(entry.Binding)
+	plan, err := reviewonboarding.FleetConfiguredPlan(entry.Binding, entry.ClientUID)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
-	coordinator, err := reviewonboarding.NewCoordinator(db, []reviewonboarding.Binding{entry.Binding}, steps)
+	coordinator, err := reviewonboarding.NewFleetCoordinator(db, entry.Binding, entry.ClientUID, steps)
 	if err != nil {
 		_ = db.Close()
 		return nil, err
@@ -155,6 +158,9 @@ func openFleetProject(entry reviewFleetEntry) (*reviewFleetProject, error) {
 func (p *reviewFleetProject) close() {
 	if p.steps.storage != nil {
 		_ = p.steps.storage.Close()
+	}
+	if p.steps.storageUnlock != nil {
+		p.steps.storageUnlock()
 	}
 	_ = p.db.Close()
 }
@@ -264,7 +270,7 @@ func runReviewFleet(ctx context.Context, action, path, planID string) (any, erro
 	}
 	if action == "approve" {
 		for _, entry := range registry.Projects {
-			plan, err := reviewonboarding.ConfiguredPlan(entry.Binding)
+			plan, err := reviewonboarding.FleetConfiguredPlan(entry.Binding, entry.ClientUID)
 			if err != nil || plan.ID != planID {
 				continue
 			}
@@ -284,10 +290,11 @@ func runReviewFleet(ctx context.Context, action, path, planID string) (any, erro
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
-	listener, err := helperListen(registry.Socket)
+	listener, unlock, err := fleetListen(registry.Socket)
 	if err != nil {
 		return nil, core.Fail("review_onboarding", "could not start review registry control socket")
 	}
+	defer unlock()
 	defer listener.Close()
 	fleet := &reviewFleet{socket: registry.Socket}
 	if err := fleet.replace(ctx, registry); err != nil {

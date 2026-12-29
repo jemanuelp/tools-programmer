@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,86 @@ import (
 
 	"tools-programmer/internal/reviewonboarding"
 )
+
+func fleetSocketFixtureDir(t *testing.T) string {
+	t.Helper()
+	// Linux has a fixed-size Unix socket address. Neither TMPDIR nor the
+	// generated directory name from t.TempDir is bounded by that limit.
+	dir, err := os.MkdirTemp("/tmp", "tp-fleet-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("clean fleet fixture: %v", err)
+		}
+	})
+	return dir
+}
+
+type fleetProvisionDiagnostic struct {
+	*localReviewSteps
+	err error
+}
+
+func (s *fleetProvisionDiagnostic) Provision(ctx context.Context, b reviewonboarding.Binding) error {
+	s.err = s.localReviewSteps.Provision(ctx, b)
+	return s.err
+}
+
+func TestFleetListenerRecoversStaleSocketWithoutReplacingLiveListener(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("review helper refuses root")
+	}
+	path := filepath.Join(fleetSocketFixtureDir(t), "control.sock")
+	stale, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale.SetUnlinkOnClose(false)
+	if err := stale.Close(); err != nil {
+		t.Fatal(err)
+	}
+	listener, unlock, err := fleetListen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	defer listener.Close()
+	if other, release, err := fleetListen(path); err == nil {
+		other.Close()
+		release()
+		t.Fatal("second listener acquired live socket")
+	}
+	if conn, err := net.Dial("unix", path); err != nil {
+		t.Fatal(err)
+	} else {
+		conn.Close()
+	}
+	legacyPath := filepath.Join(filepath.Dir(path), "legacy.sock")
+	legacy, err := helperListen(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	if other, release, err := fleetListen(legacyPath); err == nil {
+		other.Close()
+		release()
+		t.Fatal("live legacy socket replaced")
+	}
+	regular := filepath.Join(filepath.Dir(path), "not-a-socket")
+	if err := os.WriteFile(regular, []byte("unchanged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if other, release, err := fleetListen(regular); err == nil {
+		other.Close()
+		release()
+		t.Fatal("unexpected ordinary file replaced")
+	}
+	if contents, err := os.ReadFile(regular); err != nil || string(contents) != "unchanged" {
+		t.Fatalf("unexpected file changed: %q %v", contents, err)
+	}
+}
 
 func TestReviewHelperRegistryRejectsInvalidCatalogBeforeWrites(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -41,7 +122,7 @@ func TestReviewFleetKeepsExistingProjectsAndScopesControl(t *testing.T) {
 		t.Skip("review helper refuses root")
 	}
 	ctx := context.Background()
-	root := t.TempDir()
+	root := fleetSocketFixtureDir(t)
 	path, socket := filepath.Join(root, "registry.json"), filepath.Join(root, "control.sock")
 	gitBin, err := exec.LookPath("git")
 	if err != nil {
@@ -105,6 +186,12 @@ func TestReviewFleetKeepsExistingProjectsAndScopesControl(t *testing.T) {
 	})
 	asAlpha := context.WithValue(ctx, onboardingPeerKey{}, alpha.ClientUID)
 	asBeta := context.WithValue(ctx, onboardingPeerKey{}, beta.ClientUID)
+	alphaProject := fleet.current.Load().byProject["alpha"]
+	diagnostic := &fleetProvisionDiagnostic{localReviewSteps: alphaProject.steps}
+	alphaProject.coordinator, err = reviewonboarding.NewFleetCoordinator(alphaProject.db, alpha.Binding, alpha.ClientUID, diagnostic)
+	if err != nil {
+		t.Fatal(err)
+	}
 	a, err := fleet.Plan(asAlpha, "alpha")
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +203,7 @@ func TestReviewFleetKeepsExistingProjectsAndScopesControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	if status, err := fleet.Apply(asAlpha, a.ID); err != nil || status.State != "complete" || !status.Verified {
-		t.Fatalf("alpha not applied: %+v %v", status, err)
+		t.Fatalf("alpha not applied: %+v; apply error: %v; provision error: %v", status, err, diagnostic.err)
 	}
 	previous, err := os.Stat(alpha.Binding.Socket)
 	if err != nil {
@@ -161,6 +248,26 @@ func TestReviewFleetKeepsExistingProjectsAndScopesControl(t *testing.T) {
 	}
 	if _, err := fleet.Plan(ctx, "alpha"); err == nil {
 		t.Fatal("missing peer identity admitted")
+	}
+	restarted := &reviewFleet{socket: socket}
+	rebound, err := openFleetProject(modified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rebound.close()
+	if rebound.plan.ID == a.ID {
+		t.Fatal("changed client UID retained the old approval identity")
+	}
+	// A freshly opened coordinator must not recover the old plan under a new UID.
+	restarted.current.Store(&reviewFleetSnapshot{
+		byProject: map[string]*reviewFleetProject{"alpha": rebound},
+		byPlan:    map[string]*reviewFleetProject{rebound.plan.ID: rebound},
+	})
+	if _, err := restarted.Apply(asBeta, a.ID); err == nil {
+		t.Fatal("changed client UID can apply the previously approved plan")
+	}
+	if err := rebound.coordinator.RestoreCompleted(ctx, rebound.plan); err != nil || rebound.steps.storage != nil {
+		t.Fatalf("changed client UID restored storage or produced an unexpected error: %v", err)
 	}
 	if status, err := fleet.Status(asAlpha, a.ID); err != nil || !status.Verified {
 		t.Fatalf("active alpha changed: %+v %v", status, err)

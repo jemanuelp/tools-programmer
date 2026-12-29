@@ -88,6 +88,11 @@ listeners active. Approve the exact plan out of band with
 `review-onboarding approve --registry PATH --plan-id ID`, then apply it
 through MCP. An interrupted or uncertain apply is not replayed. Restart
 restores and verifies completed projects without rerunning their plans.
+Registry plan IDs include the authorized client UID; changing that UID
+cannot reuse a previous approval or restore the old binding. Any change
+to a completed binding requires an explicit maintenance procedure.
+After an unexpected exit, the helper can recover its own stale Unix
+sockets. It refuses to replace a live listener or an unexpected file.
 This mode does not install a service or migrate an existing deployment.
 Run it under a user-level supervisor if it must survive logout. No system
 service installer or administrator UI is included.

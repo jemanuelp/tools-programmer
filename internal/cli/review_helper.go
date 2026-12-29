@@ -35,9 +35,10 @@ type reviewHelperManifest struct {
 }
 
 type localReviewSteps struct {
-	state     string
-	storage   *http.Server
-	clientUID int // Zero preserves the legacy manifest's storage transport.
+	state         string
+	storage       *http.Server
+	clientUID     int // Zero preserves the legacy manifest's storage transport.
+	storageUnlock func()
 }
 
 type onboardingPeerKey struct{}
@@ -290,7 +291,12 @@ func (s *localReviewSteps) Provision(ctx context.Context, b reviewonboarding.Bin
 		project.ExpectedGitHub != want.ExpectedGitHub || project.GitName != want.GitName || project.GitEmail != want.GitEmail {
 		return errors.New("exact project database is unavailable")
 	}
-	listener, err := helperListen(b.Socket)
+	var listener *net.UnixListener
+	if s.clientUID > 0 {
+		listener, s.storageUnlock, err = fleetListen(b.Socket)
+	} else {
+		listener, err = helperListen(b.Socket)
+	}
 	if err != nil {
 		return err
 	}
