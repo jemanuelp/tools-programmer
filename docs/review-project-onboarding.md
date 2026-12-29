@@ -72,6 +72,8 @@ distinct managed OpenCode config file and storage socket, and place its
 database directly in its own private state directory. Checkouts and private
 state directories must not overlap across projects. The socket directories
 must be traversable by the intended client accounts.
+The shared control socket and each storage socket require a path of at
+most 107 bytes on Linux. Longer paths are rejected before plan approval.
 
 Point the MCP server at the registry's control socket. Plans and status are
 visible only to the configured client UID; the same UID restriction applies

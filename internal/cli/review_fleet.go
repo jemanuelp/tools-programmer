@@ -34,6 +34,11 @@ type reviewFleetRegistry struct {
 	Projects []reviewFleetEntry `json:"projects"`
 }
 
+// Linux pathname sockets reserve the last byte of sun_path for the terminator.
+const fleetSocketPathMaxBytes = 107
+
+var errFleetSocketPathTooLong = errors.New("review fleet socket path exceeds 107 bytes")
+
 func fleetPathWithin(path, root string) bool {
 	rel, err := filepath.Rel(root, path)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
@@ -53,6 +58,9 @@ func readReviewFleet(path string) (reviewFleetRegistry, error) {
 		len(registry.Projects) == 0 || len(registry.Projects) > 128 || path == registry.Socket {
 		return registry, invalid
 	}
+	if len(registry.Socket) > fleetSocketPathMaxBytes {
+		return registry, errFleetSocketPathTooLong
+	}
 	if path == fleetSocketLock(registry.Socket) {
 		return registry, invalid
 	}
@@ -60,6 +68,9 @@ func readReviewFleet(path string) (reviewFleetRegistry, error) {
 	projects, repos := map[string]bool{}, map[string]bool{}
 	for i, entry := range registry.Projects {
 		b := entry.Binding
+		if len(b.Socket) > fleetSocketPathMaxBytes {
+			return registry, errFleetSocketPathTooLong
+		}
 		project, repo := strings.ToLower(b.Project), strings.ToLower(b.Repository)
 		if _, err := reviewonboarding.FleetConfiguredPlan(b, entry.ClientUID); err != nil || projects[project] || repos[repo] {
 			return registry, invalid
@@ -266,6 +277,9 @@ func (f *reviewFleet) Status(ctx context.Context, id string) (reviewonboarding.S
 func runReviewFleet(ctx context.Context, action, path, planID string) (any, error) {
 	registry, err := readReviewFleet(path)
 	if err != nil {
+		if errors.Is(err, errFleetSocketPathTooLong) {
+			return nil, core.Fail("review_onboarding", errFleetSocketPathTooLong.Error())
+		}
 		return nil, core.Fail("review_onboarding", "invalid review helper registry")
 	}
 	if action == "approve" {

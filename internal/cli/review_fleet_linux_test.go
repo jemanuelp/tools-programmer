@@ -162,6 +162,47 @@ func TestReviewFleetKeepsExistingProjectsAndScopesControl(t *testing.T) {
 				Client: "/fixture/cli", GitHubCLI: "/fixture/gh", GitName: "Fixture", GitEmail: "fixture@example.invalid"}}
 	}
 	alpha, beta := entry("alpha", os.Geteuid()+1), entry("beta", os.Geteuid()+2)
+	t.Run("socket path length is checked before approval", func(t *testing.T) {
+		socketBytes := func(n int) string {
+			return filepath.Join(root, strings.Repeat("a", n-len(root)-1))
+		}
+		for _, tc := range []struct {
+			name, control, storage string
+			wantError              bool
+		}{
+			{"maximum", socketBytes(107), socket, false},
+			{"long control", socketBytes(108), socket, true},
+			{"long storage in bytes", socket, socketBytes(106) + "é", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				project := alpha
+				project.Binding.Socket = tc.storage
+				raw, err := json.Marshal(reviewFleetRegistry{Socket: tc.control, Projects: []reviewFleetEntry{project}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(path, raw)
+				if _, err := readReviewFleet(path); (err != nil) != tc.wantError {
+					t.Fatalf("catalog validation: %v; want error: %t", err, tc.wantError)
+				}
+				if !tc.wantError {
+					return
+				}
+				plan, err := reviewonboarding.FleetConfiguredPlan(project.Binding, project.ClientUID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = runReviewHelper(ctx, "approve", []string{"--registry", path, "--plan-id", plan.ID})
+				if err == nil || !strings.Contains(err.Error(), "socket path exceeds 107 bytes") {
+					t.Fatalf("approval did not reject the socket length: %v", err)
+				}
+				files, err := os.ReadDir(project.State)
+				if err != nil || len(files) != 0 {
+					t.Fatalf("approval created state: %v, %v", files, err)
+				}
+			})
+		}
+	})
 	put := func(entries ...reviewFleetEntry) (reviewFleetRegistry, error) {
 		t.Helper()
 		raw, err := json.Marshal(reviewFleetRegistry{Socket: socket, Projects: entries})
