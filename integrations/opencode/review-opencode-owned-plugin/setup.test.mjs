@@ -26,6 +26,7 @@ test("a symbolic-link checkout alias cannot select another project's account or 
   assert.throws(() => selectNativeReviewProject({ projects: [beta] }, alias), /canonical checkout path/)
   const absent = binding("beta", join(root, "not-yet-mounted"))
   assert.equal(selectNativeReviewProject({ projects: [alpha, absent] }, checkout).project, "alpha")
+  assert.equal(selectNativeReviewProject({ projects: [alpha] }, alias), undefined)
 })
 
 test("an installed review plugin leaves unrelated OpenCode locations alone", async t => {

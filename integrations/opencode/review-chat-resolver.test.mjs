@@ -1,16 +1,17 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import * as resolver from "./review-chat-resolver.mjs"
+import * as plugin from "./review-opencode-owned-plugin/index.mjs"
 
 const repository = "example/fixture"
 const issueBody = "### Acceptance criteria\n\n- Keep existing history.\n- Confirm the exact revision.\n\n### Notes\n- Not a criterion."
 
-function fixture(t) {
-  const checkout = mkdtempSync(join(tmpdir(), "tp-chat-resolver-"))
+function fixture(t, options = {}) {
+  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "tp-chat-resolver-")))
   t.after(() => rmSync(checkout, { recursive: true, force: true }))
   const git = (...args) => execFileSync("git", ["-C", checkout, "-c", "user.name=Fixture",
     "-c", "user.email=fixture@example.test", ...args], { encoding: "utf8" }).trim()
@@ -18,6 +19,10 @@ function fixture(t) {
   git("remote", "add", "origin", `https://github.com/${repository}.git`)
   const commits = []
   for (const label of ["base", "candidate", "moved"]) {
+    if (options.withDiff) {
+      writeFileSync(join(checkout, "fixture.txt"), `${label}\n`)
+      git("add", "fixture.txt")
+    }
     git("commit", "--allow-empty", "-qm", label)
     commits.push(git("rev-parse", "HEAD"))
   }
@@ -30,6 +35,7 @@ function fixture(t) {
   const issue = { number: 83, body: issueBody, repository_url: `https://api.github.com/repos/${repository}` }
   const calls = []
   const resolve = resolver.createGitHubChatResolver({ checkout, project: "fixture", repository,
+    trustCanonicalCheckout: options.trustCanonicalCheckout,
     async read(path) {
       calls.push(path)
       return structuredClone(path.endsWith("/pulls/86") ? pull : issue)
@@ -55,6 +61,38 @@ test("trusted resolver binds the local origin, one issue, its criteria, and the 
   f.pull.head.sha = f.moved
   assert.deepEqual(await run.readPair(), { base: f.candidate, candidate: f.moved })
   assert.equal(run.checkCheckout(f.moved), false)
+})
+
+test("native review trusts only its canonical checkout for Git reads", { skip: process.platform !== "linux" }, async t => {
+  const f = fixture(t, { trustCanonicalCheckout: true, withDiff: true })
+  const sibling = fixture(t)
+  const bin = join(f.checkout, ".git", "test-bin")
+  const alias = join(bin, "alias")
+  mkdirSync(bin)
+  mkdirSync(join(bin, "*"))
+  symlinkSync(f.checkout, alias)
+  const originalPath = process.env.PATH
+  const originalGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim()
+  // Exercise Git's ownership check deterministically without privileged setup.
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nexport GIT_TEST_ASSUME_DIFFERENT_OWNER=1\nexec '${originalGit.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o700 })
+  process.env.PATH = `${bin}:${originalPath}`
+  t.after(() => { process.env.PATH = originalPath })
+
+  await assert.rejects(sibling.resolve(86), /dubious ownership|failed/)
+  const run = await f.resolve(86)
+  const pair = await run.readPair()
+  assert.deepEqual(pair, { base: f.base, candidate: f.candidate })
+  assert.deepEqual(run.readPaths(pair), ["fixture.txt"])
+  assert.equal(run.checkCheckout(f.candidate), true)
+  assert.match(plugin.readExactDiff(f.checkout, pair.base, pair.candidate, true), /\+candidate/)
+  assert.throws(() => plugin.readExactDiff(alias, pair.base, pair.candidate, true), /canonical/)
+  assert.throws(() => resolver.reviewGitEnv(join(bin, "*")), /canonical/)
+  assert.throws(() => execFileSync("git", ["-C", bin, "rev-parse", "--show-toplevel"], {
+    env: resolver.reviewGitEnv(bin), stdio: "ignore",
+  }))
+  assert.throws(() => execFileSync("git", ["-C", sibling.checkout, "rev-parse", "HEAD"], {
+    env: resolver.reviewGitEnv(f.checkout), stdio: "ignore",
+  }))
 })
 
 test("ambiguous, cross-repository and unresolved acceptance criteria fail closed", async t => {

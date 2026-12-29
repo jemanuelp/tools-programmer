@@ -115,6 +115,11 @@ managed OpenCode configuration in an operator-owned directory, readable but
 not writable by OpenCode. The sockets and published configuration allow
 group access; do not grant the client group write access to their directories.
 
+For an operator-owned checkout, the native review plugin supplies Git trust
+only to its own read-only Git processes and only for the selected canonical
+checkout. It does not add a global `safe.directory` exception. Open the
+registered checkout directly, not through a symlink.
+
 Do not edit the config concurrently with an apply. Helpers targeting the same
 configuration acquire its shared reservation **before** registering a project
 or provisioning storage, even when their ledgers differ. An interrupted or
