@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { realpathSync } from "node:fs"
 import { isAbsolute, normalize } from "node:path"
-import { createGitHubChatResolver } from "../review-chat-resolver.mjs"
+import { createGitHubChatResolver, reviewGitEnv } from "../review-chat-resolver.mjs"
 import { createGitHubCLIRead } from "../review-github-cli.mjs"
 import { reviewPlan } from "../review-dispatch.mjs"
 import { installOpenCodeReviewCommands } from "../review-opencode-entry.mjs"
@@ -68,7 +68,7 @@ export function selectNativeReviewProject(options, directory) {
     repositories.add(repository)
     sockets.add(entry.storageSocket)
   }
-  const entry = byCheckout.get(realpathSync(directory))
+  const entry = byCheckout.get(directory)
   return entry && { ...entry, installedEntry: options.installedEntry }
 }
 
@@ -104,12 +104,13 @@ export function projectBoundReviewPersistence(persistence, { project, repository
   }
 }
 
-function readExactDiff(checkout, base, candidate) {
+export function readExactDiff(checkout, base, candidate, trustCanonicalCheckout = false) {
   if (!fullSHA.test(base) || !fullSHA.test(candidate)) throw Error("Expected full review revisions")
+  const env = reviewGitEnv(trustCanonicalCheckout ? checkout : undefined)
   try {
     return execFileSync("git", ["--no-replace-objects", "--no-optional-locks", "-C", checkout,
       "diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, candidate, "--"], {
-      env: { PATH: process.env.PATH, LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+      env,
       encoding: "utf8", maxBuffer: 64 << 10, timeout: 5000, stdio: ["ignore", "pipe", "ignore"],
     })
   } catch {
@@ -219,14 +220,15 @@ export default {
     const binding = selectNativeReviewProject(options, ctx.location.directory)
     if (!binding) return
     const { checkout, project, repository, executable, storageSocket, installedEntry, githubCLI } = binding
+    const trustCanonicalCheckout = Object.hasOwn(options, "projects")
     const read = githubCLI === undefined ? undefined : createGitHubCLIRead({
       executable: githubCLI?.executable, login: githubCLI?.login, configDir: githubCLI?.configDir, repository,
     })
     const persistence = mcpNativeReviewPersistence({ executable, socket: storageSocket })
     return installOpenCodeOwnedReview(ctx, {
-      resolvePR: createGitHubChatResolver({ checkout, project, repository, read }),
-      readDiff: (base, candidate) => readExactDiff(checkout, base, candidate),
-      persistence: Object.hasOwn(options, "projects") ? projectBoundReviewPersistence(persistence, binding) : persistence,
+      resolvePR: createGitHubChatResolver({ checkout, project, repository, read, trustCanonicalCheckout }),
+      readDiff: (base, candidate) => readExactDiff(checkout, base, candidate, trustCanonicalCheckout),
+      persistence: trustCanonicalCheckout ? projectBoundReviewPersistence(persistence, binding) : persistence,
       installedEntry: installedEntry === true,
       onError: error => console.error(`OpenCode-owned review stopped while ${reviewFailureStage(error) ?? "watching the selector"}.`),
     })

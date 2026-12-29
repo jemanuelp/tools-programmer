@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { realpathSync } from "node:fs"
-import { isAbsolute } from "node:path"
+import { delimiter, dirname, isAbsolute, normalize } from "node:path"
 import { gitReviewInput } from "./review-command.mjs"
 
 const slugPattern = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/
@@ -15,16 +15,29 @@ export class MissingReviewAcceptanceCriteria extends Error {
   }
 }
 
-const gitEnv = () => ({ PATH: process.env.PATH, LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1",
-  GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" })
-
-function git(cwd, args) {
-  return execFileSync("git", ["--no-optional-locks", "-C", cwd, ...args],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: gitEnv() }).trim()
+export function reviewGitEnv(checkout) {
+  const env = { PATH: process.env.PATH, LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" }
+  if (checkout === undefined) return env
+  const parent = dirname(checkout)
+  if (!isAbsolute(checkout) || normalize(checkout) !== checkout ||
+      checkout.includes("*") || parent === checkout || parent.includes(delimiter) ||
+      realpathSync(checkout) !== checkout) {
+    throw new Error("Review Git trust requires one canonical checkout path")
+  }
+  // Supply an exact protected config value to this child only. Never inherit
+  // safe.directory exceptions or run a repository-configured filesystem monitor.
+  return { ...env, GIT_CEILING_DIRECTORIES: parent, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "safe.directory",
+    GIT_CONFIG_VALUE_0: checkout, GIT_CONFIG_KEY_1: "core.fsmonitor", GIT_CONFIG_VALUE_1: "false" }
 }
 
-function readOrigin(checkout) {
-  const origin = git(checkout, ["config", "--local", "--get-all", "remote.origin.url"])
+function git(cwd, args, env) {
+  return execFileSync("git", ["--no-optional-locks", "-C", cwd, ...args],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env }).trim()
+}
+
+function readOrigin(checkout, env) {
+  const origin = git(checkout, ["config", "--local", "--get-all", "remote.origin.url"], env)
   return /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)$/
     .exec(origin)?.[1].replace(/\.git$/, "").toLowerCase()
 }
@@ -90,7 +103,7 @@ async function githubRead(path, token) {
 
 // The host binds the selected checkout and registered project independently
 // of the PR number. The default transport is anonymous, public and read-only.
-export function createGitHubChatResolver({ checkout, project, repository, token, read }) {
+export function createGitHubChatResolver({ checkout, project, repository, token, read, trustCanonicalCheckout = false }) {
   if (!isAbsolute(checkout) || typeof project !== "string" || !project.trim() ||
       typeof repository !== "string" || !slugPattern.test(repository)) {
     throw new Error("Review requires an explicit checkout, registered project and GitHub repository")
@@ -98,11 +111,13 @@ export function createGitHubChatResolver({ checkout, project, repository, token,
   read ??= path => githubRead(path, token)
   repository = repository.toLowerCase()
   const prefix = `/repos/${repository}`
+  const gitEnv = () => reviewGitEnv(trustCanonicalCheckout ? checkout : undefined)
   return async function resolve(pr) {
     if (!Number.isSafeInteger(pr) || pr < 1) throw new Error("Expected a PR number")
     function requireCheckout() {
-      if (realpathSync(checkout) !== realpathSync(git(checkout, ["rev-parse", "--show-toplevel"])) ||
-          readOrigin(checkout) !== repository) throw new Error("Review checkout origin does not match the configured repository")
+      const env = gitEnv()
+      if (realpathSync(checkout) !== realpathSync(git(checkout, ["rev-parse", "--show-toplevel"], env)) ||
+          readOrigin(checkout, env) !== repository) throw new Error("Review checkout origin does not match the configured repository")
     }
     async function readPull() {
       requireCheckout()
@@ -138,8 +153,14 @@ export function createGitHubChatResolver({ checkout, project, repository, token,
         if (current.issue !== first.issue) throw new Error("Review issue changed; start a new review")
         return pairFor(current)
       },
-      readPaths: pair => first.input.readPaths(pair),
-      checkCheckout: candidate => first.input.checkCheckout(candidate),
+      readPaths: pair => {
+        if (trustCanonicalCheckout) gitEnv()
+        return first.input.readPaths(pair)
+      },
+      checkCheckout: candidate => {
+        if (trustCanonicalCheckout) gitEnv()
+        return first.input.checkCheckout(candidate)
+      },
     }
   }
 }
