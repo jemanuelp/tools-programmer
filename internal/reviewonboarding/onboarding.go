@@ -90,6 +90,19 @@ func validBinding(b Binding) bool {
 	return b.Database != b.Config && b.Socket != b.Database && b.Socket != b.Config
 }
 
+// ConfiguredPlan binds an operator-supplied configuration to its exact approval ID.
+func ConfiguredPlan(b Binding) (Plan, error) {
+	if !validBinding(b) {
+		return Plan{}, errors.New("invalid configured onboarding binding")
+	}
+	encoded, err := json.Marshal(b)
+	if err != nil {
+		return Plan{}, err
+	}
+	id := fmt.Sprintf("%x", sha256.Sum256(append([]byte("review-onboarding/v1\x00"), encoded...)))
+	return Plan{ID: id, Binding: b}, nil
+}
+
 // NewCoordinator uses a separate helper-owned ledger, not the review database.
 func NewCoordinator(db *sql.DB, bindings []Binding, steps Steps) (*Coordinator, error) {
 	if db == nil || steps == nil {
@@ -98,8 +111,9 @@ func NewCoordinator(db *sql.DB, bindings []Binding, steps Steps) (*Coordinator, 
 	c := &Coordinator{db, map[string]Plan{}, map[string]Plan{}, steps}
 	seen := map[string]bool{}
 	for _, b := range bindings {
-		if !validBinding(b) {
-			return nil, errors.New("invalid configured onboarding binding")
+		p, err := ConfiguredPlan(b)
+		if err != nil {
+			return nil, err
 		}
 		for _, key := range []string{"project:" + strings.ToLower(b.Project), "checkout:" + b.Checkout,
 			"repo:" + strings.ToLower(b.Repository), "socket:" + b.Socket, "db:" + b.Database} {
@@ -108,13 +122,7 @@ func NewCoordinator(db *sql.DB, bindings []Binding, steps Steps) (*Coordinator, 
 			}
 			seen[key] = true
 		}
-		encoded, err := json.Marshal(b)
-		if err != nil {
-			return nil, err
-		}
-		id := fmt.Sprintf("%x", sha256.Sum256(append([]byte("review-onboarding/v1\x00"), encoded...)))
-		p := Plan{ID: id, Binding: b}
-		c.projects[b.Project], c.plans[id] = p, p
+		c.projects[b.Project], c.plans[p.ID] = p, p
 	}
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS review_onboarding (
 		id TEXT PRIMARY KEY, project TEXT NOT NULL UNIQUE, config_path TEXT NOT NULL,

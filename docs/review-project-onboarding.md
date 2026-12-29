@@ -60,6 +60,35 @@ directory (mode `0700`) and separate control and storage sockets. The helper
 hosts only that project's storage API; it does not replace an existing
 systemd review service. It keeps the storage listener running for the
 lifetime of the process and restores it for completed plans on restart.
+
+### Optional shared Linux helper
+
+Use `review-onboarding serve --registry PATH` to run a single unprivileged
+helper for multiple projects. The existing `--manifest` flow remains
+available. A private registry (`0600`) has one `helper_socket` and a `projects`
+array; each entry is a manifest's `binding`, `state_directory`, and
+`client_uid`, without its `helper_socket` field. Each project must own a
+distinct managed OpenCode config file and storage socket, and place its
+database directly in its own private state directory. Checkouts and private
+state directories must not overlap across projects. The socket directories
+must be traversable by the intended client accounts.
+
+Point the MCP server at the registry's control socket. Plans and status are
+visible only to the configured client UID; the same UID restriction applies
+to each project's storage socket. The operator can also probe storage.
+Project entries that intentionally use the same client UID do not establish
+an OS security boundary from one another. All projects share the helper's
+process privileges and failure domain.
+
+An operator adds a project by atomically replacing the private registry and
+sending the helper `SIGHUP`. A reload can only add entries; changing or
+removing an existing entry (including its client UID) requires a separate
+maintenance operation. A refused reload leaves the existing catalog and
+listeners active. Approve the exact plan out of band with
+`review-onboarding approve --registry PATH --plan-id ID`, then apply it
+through MCP. An interrupted or uncertain apply is not replayed. Restart
+restores and verifies completed projects without rerunning their plans.
+This mode does not install a service or migrate an existing deployment.
 Run it under a user-level supervisor if it must survive logout. No system
 service installer or administrator UI is included.
 
