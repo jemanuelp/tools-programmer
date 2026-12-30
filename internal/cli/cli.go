@@ -61,6 +61,7 @@ review report import --project NAME --pr N --base FULL_SHA --candidate FULL_SHA 
                      Reads a versioned report from stdin.
 review report list   --project NAME --pr N --base FULL_SHA --candidate FULL_SHA
 review native submit|record|read|list   Read one OpenCode review request as JSON from stdin
+review discovered submit|record|read|list  Store or recover a repository-scoped OpenCode review
 agents install v1fintech [--preview | --replace]
 backend install --preview [--backup-dir PATH] [--sudo-lsof]
 backend install --session ID --directory PATH [--backup-dir PATH] [--sudo-lsof] (Linux; interactive)
@@ -251,12 +252,12 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 		data, err := runReviewReport(ctx, *dbPath, remaining[2:], in)
 		return emit(data, err)
 	}
-	if command == "review native" {
+	if command == "review native" || command == "review discovered" {
 		if remaining[len(remaining)-1] == "--help" || remaining[len(remaining)-1] == "-h" {
 			fmt.Fprint(out, help)
 			return 0
 		}
-		data, err := runNativeReview(ctx, *dbPath, remaining[2:], in)
+		data, err := runNativeReviewHistory(ctx, *dbPath, remaining[2:], in, command == "review discovered")
 		return emit(data, err)
 	}
 	if remaining[0] == "integration" {

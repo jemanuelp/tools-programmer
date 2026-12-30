@@ -20,7 +20,7 @@ type Store struct {
 	readContext context.Context
 }
 
-const schemaVersion = 11
+const schemaVersion = 12
 
 // WithReadContext borrows the same connection pool for cancellable history queries.
 // The returned view must not be closed; the original Store owns the pool.
@@ -232,6 +232,11 @@ PRAGMA user_version=10;`); err != nil {
 	}
 	if version < 11 {
 		if _, err := s.DB.Exec(nativeReviewSchema); err != nil {
+			return err
+		}
+	}
+	if version < 12 {
+		if _, err := s.DB.Exec(discoveredReviewSchema); err != nil {
 			return err
 		}
 	}
