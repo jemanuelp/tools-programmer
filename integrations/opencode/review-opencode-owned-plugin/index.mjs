@@ -5,7 +5,7 @@ import { createGitHubChatResolver, discoverReviewRepository, reviewGitEnv } from
 import { createGitHubCLIRead, discoverGitHubCLIRead } from "../review-github-cli.mjs"
 import { reviewPlan } from "../review-dispatch.mjs"
 import { installOpenCodeReviewCommands } from "../review-opencode-entry.mjs"
-import { createOpenCodeOwnedReview, mcpNativeReviewPersistence, parseNativeReviewerCriteria,
+import { createOpenCodeOwnedReview, mcpNativeReviewPersistence, nativeReviewPersistence, parseNativeReviewerCriteria,
   reviewFailureStage, reviewStage } from "../review-opencode-owned.mjs"
 
 const fullSHA = /^[a-f0-9]{40}$/
@@ -119,7 +119,8 @@ export function readExactDiff(checkout, base, candidate, trustCanonicalCheckout 
 }
 
 export async function installOpenCodeOwnedReview(ctx, {
-  resolvePR, readDiff, persistence, onError, installedEntry, previewOnly = false,
+  resolvePR, readDiff, persistence, onError, installedEntry, previewOnly = false, generic = previewOnly,
+  discoverRepository,
 }) {
   const directory = ctx.location.directory
   async function getOrigin(id) {
@@ -136,7 +137,7 @@ export async function installOpenCodeOwnedReview(ctx, {
     const request = await resolvePR(pr)
     const { context } = request
     const pair = await request.readPair()
-    const selection = reviewPlan(pair, await request.readPaths(pair), context.criteria, { generic: previewOnly })
+    const selection = reviewPlan(pair, await request.readPaths(pair), context.criteria, { generic })
     return {
       session, run, pr, project: context.project, issue: context.issue,
       effective_base_sha: pair.base, candidate_sha: pair.candidate, criteria_revision: context.criteria_revision,
@@ -149,6 +150,10 @@ export async function installOpenCodeOwnedReview(ctx, {
   if (previewOnly) return installOpenCodeReviewCommands(ctx, { resolve, onError, previewOnly })
   const workflow = createOpenCodeOwnedReview({
     ...persistence,
+    verifyLocalRecovery: discoverRepository && (async binding => {
+      await getOrigin(binding.session)
+      if (discoverRepository() !== binding.project) throw Error("Discovered review repository changed")
+    }),
     readForm: (sessionID, formID) => ctx.session.form.get({ sessionID, formID }),
     resolveCurrent: binding => resolve(binding.session, binding.run, binding.pr),
     async execute(reviewer, binding) {
@@ -163,7 +168,7 @@ export async function installOpenCodeOwnedReview(ctx, {
         if (typeof origin.model?.id !== "string" || typeof origin.model.providerID !== "string") {
           throw Error("Select a model in OpenCode before starting a review")
         }
-        const diff = await readDiff(binding.effective_base_sha, binding.candidate_sha)
+        const diff = await readDiff(binding.effective_base_sha, binding.candidate_sha, binding)
         if (typeof diff !== "string" || Buffer.byteLength(diff) > 64 << 10) throw Error("Bounded review diff is unavailable")
         return { model: origin.model, diff }
       })
@@ -225,13 +230,31 @@ export default {
       ? selectNativeReviewProject(options, directory) : undefined
     if (!binding) {
       if (!discovery) return
+      const locate = () => discoverReviewRepository(directory)
+      const storage = options.discoveredReviewStorage
+      if (storage !== undefined && (!storage || typeof storage !== "object" ||
+          !cleanAbsolute(storage.executable) || !cleanAbsolute(storage.db) ||
+          Object.keys(storage).some(key => !["executable", "db"].includes(key)))) {
+        throw Error("Discovered review storage requires absolute executable and database paths")
+      }
       return installOpenCodeOwnedReview(ctx, {
-        previewOnly: true,
+        previewOnly: storage === undefined,
+        generic: true,
+        discoverRepository: () => locate().repository,
+        persistence: storage && nativeReviewPersistence({
+          ...storage, discoverRepository: () => locate().repository,
+        }),
+        readDiff(base, candidate, review) {
+          const { checkout, repository } = locate()
+          if (repository !== review.project) throw Error("Discovered review repository changed")
+          return readExactDiff(checkout, base, candidate)
+        },
         async resolvePR(pr) {
-          const { checkout, repository } = discoverReviewRepository(directory)
+          const { checkout, repository } = locate()
           const read = await discoverGitHubCLIRead(repository)
           return createGitHubChatResolver({ checkout, repository, project: repository, read })(pr)
         },
+        onError: error => console.error(`OpenCode-owned review stopped while ${reviewFailureStage(error) ?? "watching the selector"}.`),
       })
     }
     const { checkout, project, repository, executable, storageSocket, installedEntry, githubCLI } = binding
