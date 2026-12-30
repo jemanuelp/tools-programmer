@@ -35,18 +35,34 @@ type reviewHelperManifest struct {
 }
 
 type localReviewSteps struct {
-	state   string
-	storage *http.Server
+	state         string
+	storage       *http.Server
+	clientUID     int // Zero preserves the legacy manifest's storage transport.
+	storageUnlock func()
 }
 
 type onboardingPeerKey struct{}
 
+func helperPeerContext(ctx context.Context, conn net.Conn) context.Context {
+	return context.WithValue(ctx, onboardingPeerKey{}, helperPeerUID(conn))
+}
+
+func storagePeerGuard(handler http.Handler, clientUID int) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uid, _ := r.Context().Value(onboardingPeerKey{}).(int)
+		// The unprivileged operator probes the socket before publishing a config.
+		if uid <= 0 || (uid != clientUID && uid != os.Geteuid()) {
+			http.Error(w, "review storage client identity not authorized", http.StatusForbidden)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	})
+}
+
 func onboardingServer(backend reviewonboarding.Backend, clientUID int) *http.Server {
 	handler := reviewonboarding.Handler(backend)
 	return &http.Server{
-		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
-			return context.WithValue(ctx, onboardingPeerKey{}, helperPeerUID(conn))
-		},
+		ConnContext: helperPeerContext,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			uid, ok := r.Context().Value(onboardingPeerKey{}).(int)
 			if !ok || uid != clientUID || uid <= 0 || uid == os.Geteuid() {
@@ -275,11 +291,20 @@ func (s *localReviewSteps) Provision(ctx context.Context, b reviewonboarding.Bin
 		project.ExpectedGitHub != want.ExpectedGitHub || project.GitName != want.GitName || project.GitEmail != want.GitEmail {
 		return errors.New("exact project database is unavailable")
 	}
-	listener, err := helperListen(b.Socket)
+	var listener *net.UnixListener
+	if s.clientUID > 0 {
+		listener, s.storageUnlock, err = fleetListen(b.Socket)
+	} else {
+		listener, err = helperListen(b.Socket)
+	}
 	if err != nil {
 		return err
 	}
 	server := &http.Server{Handler: localReviewStorage(b), ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second}
+	if s.clientUID > 0 {
+		server.ConnContext = helperPeerContext
+		server.Handler = storagePeerGuard(server.Handler, s.clientUID)
+	}
 	s.storage = server
 	go func() { _ = server.Serve(listener) }()
 	return nil
@@ -391,9 +416,14 @@ func runReviewHelper(ctx context.Context, action string, args []string) (any, er
 	f := flag.NewFlagSet("review-onboarding "+action, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	manifest := f.String("manifest", "", "private operator manifest")
+	registry := f.String("registry", "", "private multiproject operator registry")
 	id := f.String("plan-id", "", "exact separate operator approval")
-	if f.Parse(args) != nil || f.NArg() != 0 || (action == "approve") != (*id != "") || os.Getuid() <= 0 || os.Getuid() != os.Geteuid() {
+	if f.Parse(args) != nil || f.NArg() != 0 || (*manifest == "") == (*registry == "") ||
+		(action == "approve") != (*id != "") || os.Getuid() <= 0 || os.Getuid() != os.Geteuid() {
 		return nil, core.Fail("invalid_input", "expected an unprivileged review-onboarding serve or approve command; see --help")
+	}
+	if *registry != "" {
+		return runReviewFleet(ctx, action, *registry, *id)
 	}
 	raw, err := helperRead(*manifest, 16<<10)
 	if err != nil {

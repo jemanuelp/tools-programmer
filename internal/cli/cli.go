@@ -39,8 +39,8 @@ integration info (read embedded capability/build/bundle identity; no installatio
 sync            opencode|opencode-v2 [--opencode-bin ABSOLUTE_PATH]
                 (bounded installed-host preflight, then skill/integration/MCP setup; V2 bundle pending #61)
 mcp serve       [--enable-project-registration] [--enable-issue-estimates] [--enable-issue-outcomes] [--review-onboarding-socket PATH] (stdio MCP; existing database)
-review-onboarding serve --manifest PATH
-review-onboarding approve --manifest PATH --plan-id ID
+review-onboarding serve (--manifest PATH | --registry PATH)
+review-onboarding approve (--manifest PATH | --registry PATH) --plan-id ID
 mcp install     opencode (register this executable; no database open or gh)
 project add     --name NAME --repo [HOST/]OWNER/REPO --github-login LOGIN --git-name NAME --git-email EMAIL [--path DIR] [--allow-no-checks]
 project bind    --project NAME --repo [HOST/]OWNER/REPO --github-login LOGIN --git-name NAME --git-email EMAIL
@@ -146,7 +146,7 @@ func RunWithIO(ctx context.Context, args []string, in io.ReadCloser, out, stderr
 	command := remaining[0] + " " + remaining[1]
 	if command == "review-onboarding serve" || command == "review-onboarding approve" {
 		if len(remaining) == 3 && (remaining[2] == "--help" || remaining[2] == "-h") {
-			fmt.Fprintln(out, "review-onboarding serve --manifest PATH\nreview-onboarding approve --manifest PATH --plan-id ID")
+			fmt.Fprintln(out, "review-onboarding serve (--manifest PATH | --registry PATH)\nreview-onboarding approve (--manifest PATH | --registry PATH) --plan-id ID")
 			return 0
 		}
 		data, err := runReviewHelper(ctx, remaining[1], remaining[2:])

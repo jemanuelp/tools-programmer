@@ -90,16 +90,53 @@ func validBinding(b Binding) bool {
 	return b.Database != b.Config && b.Socket != b.Database && b.Socket != b.Config
 }
 
+// ConfiguredPlan binds an operator-supplied configuration to its exact approval ID.
+func ConfiguredPlan(b Binding) (Plan, error) {
+	return configuredPlan(b, "review-onboarding/v1\x00")
+}
+
+// FleetConfiguredPlan binds operator approval to the authorized client UID.
+func FleetConfiguredPlan(b Binding, clientUID int) (Plan, error) {
+	if clientUID <= 0 {
+		return Plan{}, errors.New("invalid review client UID")
+	}
+	return configuredPlan(b, fmt.Sprintf("review-onboarding/fleet/v1\x00%d\x00", clientUID))
+}
+
+func configuredPlan(b Binding, domain string) (Plan, error) {
+	if !validBinding(b) {
+		return Plan{}, errors.New("invalid configured onboarding binding")
+	}
+	encoded, err := json.Marshal(b)
+	if err != nil {
+		return Plan{}, err
+	}
+	id := fmt.Sprintf("%x", sha256.Sum256(append([]byte(domain), encoded...)))
+	return Plan{ID: id, Binding: b}, nil
+}
+
 // NewCoordinator uses a separate helper-owned ledger, not the review database.
 func NewCoordinator(db *sql.DB, bindings []Binding, steps Steps) (*Coordinator, error) {
+	return newCoordinator(db, bindings, steps, ConfiguredPlan)
+}
+
+// NewFleetCoordinator serves one project and uses UID-bound plan identities.
+func NewFleetCoordinator(db *sql.DB, b Binding, clientUID int, steps Steps) (*Coordinator, error) {
+	return newCoordinator(db, []Binding{b}, steps, func(binding Binding) (Plan, error) {
+		return FleetConfiguredPlan(binding, clientUID)
+	})
+}
+
+func newCoordinator(db *sql.DB, bindings []Binding, steps Steps, plan func(Binding) (Plan, error)) (*Coordinator, error) {
 	if db == nil || steps == nil {
 		return nil, errors.New("onboarding requires a private helper ledger and steps")
 	}
 	c := &Coordinator{db, map[string]Plan{}, map[string]Plan{}, steps}
 	seen := map[string]bool{}
 	for _, b := range bindings {
-		if !validBinding(b) {
-			return nil, errors.New("invalid configured onboarding binding")
+		p, err := plan(b)
+		if err != nil {
+			return nil, err
 		}
 		for _, key := range []string{"project:" + strings.ToLower(b.Project), "checkout:" + b.Checkout,
 			"repo:" + strings.ToLower(b.Repository), "socket:" + b.Socket, "db:" + b.Database} {
@@ -108,13 +145,7 @@ func NewCoordinator(db *sql.DB, bindings []Binding, steps Steps) (*Coordinator, 
 			}
 			seen[key] = true
 		}
-		encoded, err := json.Marshal(b)
-		if err != nil {
-			return nil, err
-		}
-		id := fmt.Sprintf("%x", sha256.Sum256(append([]byte("review-onboarding/v1\x00"), encoded...)))
-		p := Plan{ID: id, Binding: b}
-		c.projects[b.Project], c.plans[id] = p, p
+		c.projects[b.Project], c.plans[p.ID] = p, p
 	}
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS review_onboarding (
 		id TEXT PRIMARY KEY, project TEXT NOT NULL UNIQUE, config_path TEXT NOT NULL,
