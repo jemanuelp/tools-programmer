@@ -33,13 +33,33 @@ export function reviewGitEnv(checkout) {
 
 function git(cwd, args, env) {
   return execFileSync("git", ["--no-optional-locks", "-C", cwd, ...args],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env }).trim()
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env, timeout: 5000, maxBuffer: 64 << 10 }).trim()
 }
 
 function readOrigin(checkout, env) {
-  const origin = git(checkout, ["config", "--local", "--get-all", "remote.origin.url"], env)
+  const [origin, end, ...extra] = git(checkout, ["config", "--local", "--null", "--get-all", "remote.origin.url"], env).split("\0")
+  if (end !== "" || extra.length) return undefined
   return /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)$/
     .exec(origin)?.[1].replace(/\.git$/, "").toLowerCase()
+}
+
+export function discoverReviewRepository(directory) {
+  if (!isAbsolute(directory)) throw Error("Review discovery requires a local checkout")
+  // Do not supply the operator-managed checkout trust override in discovery mode.
+  const env = reviewGitEnv()
+  let checkout
+  try {
+    checkout = git(directory, ["rev-parse", "--show-toplevel"], env)
+    if (!isAbsolute(checkout) || realpathSync(checkout) !== checkout) throw Error("Invalid checkout")
+  } catch {
+    throw Error("Review discovery requires a trusted local Git checkout")
+  }
+  let repository
+  try { repository = readOrigin(checkout, env) } catch { /* Missing origin. */ }
+  if (!repository || !slugPattern.test(repository) || [".", ".."].includes(repository.split("/")[1])) {
+    throw Error("Review discovery requires exactly one supported github.com origin URL")
+  }
+  return { checkout, repository }
 }
 
 function issueLinkText(body) {

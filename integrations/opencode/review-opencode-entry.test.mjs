@@ -3,6 +3,43 @@ import assert from "node:assert/strict"
 import { installOpenCodeReviewCommands } from "./review-opencode-entry.mjs"
 import { reviewStage } from "./review-opencode-owned.mjs"
 
+test("a discovery preview never executes the selected reviewers or registers a tool", async () => {
+  const commands = {}
+  const readback = Promise.withResolvers()
+  let dispatches = 0
+  const stop = await installOpenCodeReviewCommands({
+    location: { directory: "/checkout" },
+    command: {
+      async transform(edit) { edit({ add: value => { commands[value.name] = value } }) },
+      async reload() {},
+    },
+    session: {
+      async get({ sessionID }) { return { id: sessionID, location: { directory: "/checkout" } } },
+      form: {
+        async create({ sessionID, fields }) {
+          assert.match(fields[0].description, /Submitting does not start reviewers/)
+          return { id: "frm_preview", sessionID }
+        },
+        async get({ sessionID, formID }) {
+          readback.resolve()
+          return { id: formID, sessionID, state: { status: "answered" } }
+        },
+      },
+    },
+  }, {
+    previewOnly: true, installedEntry: true,
+    async resolve(session, run, pr) { return { session, run, pr, allowed: ["review/reliability"] } },
+    workflow: { run() { dispatches++ } },
+  })
+  try {
+    assert.deepEqual(Object.keys(commands), ["tp-review"])
+    await commands["tp-review"].execute({ sessionID: "ses_origin", prompt: { text: "12" } })
+    await readback.promise
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(dispatches, 0)
+  } finally { await stop() }
+})
+
 test("posts an allowlisted execution failure in the origin without exposing the underlying error", async () => {
   let command, notify
   const notice = new Promise(resolve => { notify = resolve })

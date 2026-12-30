@@ -8,6 +8,7 @@ const formPattern = /^frm_[A-Za-z0-9]{1,120}$/
 // The model is not given a submit tool. The only dispatch trigger is a
 // settled OpenCode form read back from the originating session.
 export async function installOpenCodeReviewCommands(ctx, {
+  previewOnly = false,
   resolve, workflow, installedEntry = false, intervalMs = 250, timeoutMs = 120_000, onError = () => {},
 }) {
   const abort = new AbortController()
@@ -69,8 +70,8 @@ export async function installOpenCodeReviewCommands(ctx, {
         if (!expiry.aborted || !["AbortError", "TimeoutError"].includes(error?.name)) throw error
       }
       if (abort.signal.aborted) return
-      if (answered) await workflow.run(binding)
-      else await expire(binding)
+      if (answered && !previewOnly) await workflow.run(binding)
+      else if (!answered) await expire(binding)
     } catch (error) {
       if (!abort.signal.aborted) {
         const stage = reviewFailureStage(error)
@@ -102,7 +103,9 @@ export async function installOpenCodeReviewCommands(ctx, {
         sessionID, title: `Review PR #${pr}`,
         fields: [{
           key: "reviewers", type: "multiselect", title: "Select reviewers", minItems: 1, required: true, custom: false,
-          description: `Base: ${plan.effective_base_sha}\nHead: ${plan.candidate_sha}\nSubmitting starts only the selected reviewers.`,
+          description: `Base: ${plan.effective_base_sha}\nHead: ${plan.candidate_sha}\n${previewOnly
+            ? "Preview only. Submitting does not start reviewers for unregistered projects."
+            : "Submitting starts only the selected reviewers."}`,
           options: plan.allowed.map(id => ({ value: id, label: id })),
         }],
       })
@@ -131,7 +134,7 @@ export async function installOpenCodeReviewCommands(ctx, {
         await prepare(pr, sessionID)
       },
     })
-    editor.add({
+    if (!previewOnly) editor.add({
       name: "tp-review-recover",
       description: "Recover saved review reports for this session without starting reviewers.",
       async execute({ sessionID, prompt }) {
@@ -140,8 +143,9 @@ export async function installOpenCodeReviewCommands(ctx, {
       },
     })
   })
-  const tools = installedEntry ? await registerSharedReviewTools(ctx, { prepare, status: recover }, { native: true }) : null
-  if (installedEntry) await ctx.tool.reload()
+  const tools = installedEntry && !previewOnly
+    ? await registerSharedReviewTools(ctx, { prepare, status: recover }, { native: true }) : null
+  if (tools) await ctx.tool.reload()
   await ctx.command.reload()
   return async () => {
     abort.abort()

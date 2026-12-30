@@ -14,6 +14,12 @@ const reviewers = Object.freeze([
   ["review/resilience", /retry|queue|worker|job|client|network|deploy|migration/i, "Review operational failure paths."],
 ])
 
+const genericIssueFit = "review/issue-fit"
+const genericReviewers = Object.freeze([
+  [genericIssueFit, /./, "Check the requested scope against the diff."],
+  ...reviewers.filter(([id]) => id.startsWith("review/")),
+])
+
 function revision({ base, candidate }) {
   if (![base, candidate].every(sha => typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha))) {
     throw new Error("Expected full base and candidate SHAs")
@@ -21,7 +27,7 @@ function revision({ base, candidate }) {
   return Object.freeze({ base, candidate })
 }
 
-export function reviewPlan(pair, paths, criteria = []) {
+export function reviewPlan(pair, paths, criteria = [], { generic = false } = {}) {
   const reviewed = revision(pair)
   if (!Array.isArray(paths) || paths.some(path => typeof path !== "string" || !path)) {
     throw new Error("Expected changed paths from the exact diff")
@@ -36,10 +42,11 @@ export function reviewPlan(pair, paths, criteria = []) {
     "review/resilience": /\b(retr(y|ies)|fallbacks?|rollback|observability|timeouts?)\b/i,
   }
   const plan = { pair: reviewed, recommended: [], optional: [], doNotRun: [] }
-  for (const [id, signal, reason] of reviewers) {
+  const issueFit = generic ? genericIssueFit : "v1fintech/issue-fit"
+  for (const [id, signal, reason] of generic ? genericReviewers : reviewers) {
     if (issueSignals[id]?.test(criteriaText)) {
       plan.recommended.push(Object.freeze({ id, reason: `Relevant to the issue criteria. ${reason}` }))
-    } else if (id === "v1fintech/issue-fit" || paths.some(path => signal.test(path))) {
+    } else if (id === issueFit || paths.some(path => signal.test(path))) {
       plan.recommended.push(Object.freeze({ id, reason }))
     } else if (docsOnly && (id === "v1fintech/legacy-parity" || id === "v1fintech/test-verification")) {
       plan.doNotRun.push(Object.freeze({ id, reason: "No source changes in this Markdown-only diff." }))

@@ -261,6 +261,19 @@ It does not switch the existing shared service to the preview.
 
 ### Opt-in OpenCode server plugin
 
+**Discovery preview:** With `discoverProjects: true` in the server plugin
+options, `/tp-review PR_NUMBER` can open the selector from an unregistered
+GitHub checkout. For the terminal form compatibility plugin, use
+`terminalFormSync: true` and `discoverProjects: true` in its options. This is
+a development opt-in, not part of the default installation.
+
+Discovery uses the current trusted Git checkout and its single GitHub
+`origin`. The PR must still link one closing issue in the same repository
+with acceptance criteria, and the Git revisions must be available locally.
+Discovery shows a generic reviewer catalog. Submitting a preview does not run
+reviewers or store a report. Explicitly configured projects keep their current
+reviewers and workflow.
+
 The separate `review-opencode-owned-plugin` package registers `/tp-review PR_NUMBER`
 and `/tp-review-recover` in the standard OpenCode conversation. Neither the
 legacy installer nor the shared review service enables this package. After

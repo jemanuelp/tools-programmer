@@ -6,11 +6,12 @@ const scheduleRefresh = refresh => {
 // OpenCode 2.6.6 emits unscoped form events for server plugin forms.
 // Refresh the native cache only for the visible session in the selected checkout.
 export function installFormSync(ctx, { schedule = scheduleRefresh, now = Date.now } = {}) {
-  const { checkout, checkouts, terminalFormSync } = ctx.options ?? {}
+  const { checkout, checkouts, terminalFormSync, discoverProjects } = ctx.options ?? {}
   if (terminalFormSync !== true) return
-  const configured = checkouts === undefined ? [checkout] : checkouts
+  const discovery = discoverProjects === true
+  const configured = checkouts === undefined ? (checkout === undefined ? [] : [checkout]) : checkouts
   if ((checkout !== undefined && checkouts !== undefined) || !Array.isArray(configured) ||
-      !configured.length || !configured.every(path => typeof path === "string" && path.startsWith("/"))) return
+      (!discovery && !configured.length) || !configured.every(path => typeof path === "string" && path.startsWith("/"))) return
   const approved = new Set(configured)
   let stopped = false, refreshing = false
   let visibleSession
@@ -21,7 +22,8 @@ export function installFormSync(ctx, { schedule = scheduleRefresh, now = Date.no
     const route = ctx.ui.router.current()
     if (stopped || refreshing) return
     const checkout = location?.directory
-    const session = approved.has(checkout) && route?.type === "session" ? route.sessionID : undefined
+    const inScope = approved.has(checkout) || (discovery && typeof checkout === "string" && checkout.startsWith("/"))
+    const session = inScope && route?.type === "session" ? route.sessionID : undefined
     if (session !== visibleSession || checkout !== visibleCheckout) {
       tracked.clear()
       visibleSession = session
