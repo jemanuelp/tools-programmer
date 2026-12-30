@@ -10,6 +10,18 @@ import * as plugin from "./review-opencode-owned-plugin/index.mjs"
 const repository = "example/fixture"
 const issueBody = "### Acceptance criteria\n\n- Keep existing history.\n- Confirm the exact revision.\n\n### Notes\n- Not a criterion."
 
+test("discovers only one supported local origin, including from a subdirectory", t => {
+  const { checkout } = fixture(t)
+  const nested = join(checkout, "nested")
+  mkdirSync(nested)
+  assert.deepEqual(resolver.discoverReviewRepository(nested), { checkout, repository })
+  const git = (...args) => execFileSync("git", ["-C", checkout, ...args])
+  git("config", "--add", "remote.origin.url", "")
+  assert.throws(() => resolver.discoverReviewRepository(checkout), /exactly one supported/)
+  git("config", "--replace-all", "remote.origin.url", "https://example.test/other/mirror.git")
+  assert.throws(() => resolver.discoverReviewRepository(checkout), /github\.com origin/)
+})
+
 function fixture(t, options = {}) {
   const checkout = realpathSync(mkdtempSync(join(tmpdir(), "tp-chat-resolver-")))
   t.after(() => rmSync(checkout, { recursive: true, force: true }))

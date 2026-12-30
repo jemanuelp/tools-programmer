@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process"
 import { realpathSync } from "node:fs"
 import { isAbsolute, normalize } from "node:path"
-import { createGitHubChatResolver, reviewGitEnv } from "../review-chat-resolver.mjs"
-import { createGitHubCLIRead } from "../review-github-cli.mjs"
+import { createGitHubChatResolver, discoverReviewRepository, reviewGitEnv } from "../review-chat-resolver.mjs"
+import { createGitHubCLIRead, discoverGitHubCLIRead } from "../review-github-cli.mjs"
 import { reviewPlan } from "../review-dispatch.mjs"
 import { installOpenCodeReviewCommands } from "../review-opencode-entry.mjs"
 import { createOpenCodeOwnedReview, mcpNativeReviewPersistence, parseNativeReviewerCriteria,
@@ -119,7 +119,7 @@ export function readExactDiff(checkout, base, candidate, trustCanonicalCheckout 
 }
 
 export async function installOpenCodeOwnedReview(ctx, {
-  resolvePR, readDiff, persistence, onError, installedEntry,
+  resolvePR, readDiff, persistence, onError, installedEntry, previewOnly = false,
 }) {
   const directory = ctx.location.directory
   async function getOrigin(id) {
@@ -136,7 +136,7 @@ export async function installOpenCodeOwnedReview(ctx, {
     const request = await resolvePR(pr)
     const { context } = request
     const pair = await request.readPair()
-    const selection = reviewPlan(pair, await request.readPaths(pair), context.criteria)
+    const selection = reviewPlan(pair, await request.readPaths(pair), context.criteria, { generic: previewOnly })
     return {
       session, run, pr, project: context.project, issue: context.issue,
       effective_base_sha: pair.base, candidate_sha: pair.candidate, criteria_revision: context.criteria_revision,
@@ -146,6 +146,7 @@ export async function installOpenCodeOwnedReview(ctx, {
     }
   }
 
+  if (previewOnly) return installOpenCodeReviewCommands(ctx, { resolve, onError, previewOnly })
   const workflow = createOpenCodeOwnedReview({
     ...persistence,
     readForm: (sessionID, formID) => ctx.session.form.get({ sessionID, formID }),
@@ -217,8 +218,22 @@ export default {
   id: "tools-programmer.review-opencode-owned",
   async setup(ctx) {
     const options = ctx.options ?? {}
-    const binding = selectNativeReviewProject(options, ctx.location.directory)
-    if (!binding) return
+    const directory = ctx.location.directory
+    const discovery = options.discoverProjects === true
+    const binding = !discovery || Object.hasOwn(options, "projects") ||
+      bindingFields.some(key => Object.hasOwn(options, key))
+      ? selectNativeReviewProject(options, directory) : undefined
+    if (!binding) {
+      if (!discovery) return
+      return installOpenCodeOwnedReview(ctx, {
+        previewOnly: true,
+        async resolvePR(pr) {
+          const { checkout, repository } = discoverReviewRepository(directory)
+          const read = await discoverGitHubCLIRead(repository)
+          return createGitHubChatResolver({ checkout, repository, project: repository, read })(pr)
+        },
+      })
+    }
     const { checkout, project, repository, executable, storageSocket, installedEntry, githubCLI } = binding
     const trustCanonicalCheckout = Object.hasOwn(options, "projects")
     const read = githubCLI === undefined ? undefined : createGitHubCLIRead({

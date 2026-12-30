@@ -8,6 +8,21 @@ const fit = "v1fintech/issue-fit"
 const risk = "review/risk"
 const denied = "v1fintech/test-verification"
 
+test("discovery uses generic reviewers without changing the managed catalog", () => {
+  const paths = ["internal/api/routes.go", "tests/routes_test.go"]
+  const criteria = [{ description: "Verify legacy API parity with integration tests." }]
+  const generic = reviewPlan(pair, paths, criteria, { generic: true })
+  const all = [...generic.recommended, ...generic.optional, ...generic.doNotRun].map(row => row.id)
+  assert.ok(generic.recommended.some(row => row.id === "review/issue-fit"))
+  assert.ok(generic.recommended.some(row => row.id === "review/reliability"))
+  assert.ok(all.every(id => id.startsWith("review/")))
+  const managed = reviewPlan(pair, paths, criteria)
+  for (const id of [fit, denied, "v1fintech/legacy-parity"]) {
+    assert.ok(managed.recommended.some(row => row.id === id))
+  }
+  assert.ok(!managed.recommended.some(row => row.id === "review/issue-fit"))
+})
+
 function fixture(confirm) {
   let live = pair
   const calls = []
