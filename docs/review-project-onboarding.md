@@ -72,6 +72,8 @@ distinct managed OpenCode config file and storage socket, and place its
 database directly in its own private state directory. Checkouts and private
 state directories must not overlap across projects. The socket directories
 must be traversable by the intended client accounts.
+The shared control socket and each storage socket require a path of at
+most 107 bytes on Linux. Longer paths are rejected before plan approval.
 
 Point the MCP server at the registry's control socket. Plans and status are
 visible only to the configured client UID; the same UID restriction applies
@@ -88,6 +90,12 @@ listeners active. Approve the exact plan out of band with
 `review-onboarding approve --registry PATH --plan-id ID`, then apply it
 through MCP. An interrupted or uncertain apply is not replayed. Restart
 restores and verifies completed projects without rerunning their plans.
+Registry plan IDs include the authorized client UID; changing that UID
+cannot reuse a previous approval or restore the old binding. Any change
+to a completed binding requires an explicit maintenance procedure.
+After an unexpected exit, the helper can recover its own stale Unix
+sockets. It refuses to replace a live listener or an unexpected file.
+
 ### One-time service installation
 
 On a systemd host, use an existing dedicated non-root operator account and
