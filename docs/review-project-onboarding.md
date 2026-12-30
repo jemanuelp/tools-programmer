@@ -95,9 +95,49 @@ cannot reuse a previous approval or restore the old binding. Any change
 to a completed binding requires an explicit maintenance procedure.
 After an unexpected exit, the helper can recover its own stale Unix
 sockets. It refuses to replace a live listener or an unexpected file.
-This mode does not install a service or migrate an existing deployment.
-Run it under a user-level supervisor if it must survive logout. No system
-service installer or administrator UI is included.
+
+### One-time service installation
+
+On a systemd host, use an existing dedicated non-root operator account and
+an existing Unix group whose members may connect to the fleet sockets.
+The installer does not add accounts, grant group membership, or migrate
+existing services. Install a Tools Programmer binary with `--registry`
+support at `/usr/local/bin/tools-programmer`, then inspect the plan:
+
+```sh
+python3 integrations/opencode/deploy/install_review_fleet.py \
+  --operator REVIEW_OPERATOR --client-group REVIEW_CLIENT_GROUP --dry-run
+sudo python3 integrations/opencode/deploy/install_review_fleet.py \
+  --operator REVIEW_OPERATOR --client-group REVIEW_CLIENT_GROUP --apply
+```
+
+The installer creates `/var/lib/tools-programmer-review-fleet` and enables
+`tools-programmer-review-fleet.service` without starting it. It does not
+overwrite a conflicting filesystem entry, provision a project, or stop any
+service. Running it again against a matching, enabled installation changes
+nothing. Use `private/` for the registry, `projects/` for per-project paths
+and managed configuration, and `sockets/` for the shared control socket and
+per-project storage sockets. Paths are relative to the fleet state root.
+
+The operator account must already be able to traverse and read each
+checkout. The service sees `/home` read-only, so checkouts there are
+supported without making home directories writable. Keep managed
+configuration and state under the fleet state root.
+
+When the operator has placed the first valid registry at
+`/var/lib/tools-programmer-review-fleet/private/registry.json`, start the
+service once with `sudo systemctl start tools-programmer-review-fleet.service`.
+At boot, the unit is skipped until that registry exists. Future additive
+registry changes do not require a new unit or reinstall. The operator can
+signal the running helper with `SIGHUP` and check the reload result before
+approving new plans. Existing pilot migration and rollback are separate
+operations.
+
+### Single-project manifest
+
+The fleet installer does not install or manage the single-project
+`--manifest` service. Run that helper under a supervisor if it must survive
+logout. Neither mode includes an administrator UI.
 
 Prepare a private operator manifest (mode `0600`). The existing server
 configuration must already contain one global native review plugin entry
