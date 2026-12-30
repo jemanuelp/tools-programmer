@@ -19,6 +19,15 @@ class InstallReviewFleetTest(unittest.TestCase):
             owner_uid=os.geteuid(), owner_gid=os.getegid(),
         )
 
+    def test_unit_allows_read_only_home_checkouts_and_hides_other_private_paths(self):
+        unit = self.config.unit_bytes().decode().splitlines()
+        self.assertIn("ProtectHome=read-only", unit)
+        self.assertIn("InaccessiblePaths=-/root -/run/user", unit)
+        writable_paths = [line for line in unit if line.startswith("ReadWritePaths=")]
+        self.assertEqual(writable_paths, [
+            f"ReadWritePaths={self.base}/private {self.base}/projects {self.base}/sockets",
+        ])
+
     def test_plan_does_not_write_and_second_install_is_noop(self):
         initial = list(self.root.iterdir())
         plan = self.config.plan()

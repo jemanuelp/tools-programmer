@@ -111,6 +111,11 @@ nothing. Use `private/` for the registry, `projects/` for per-project paths
 and managed configuration, and `sockets/` for the shared control socket and
 per-project storage sockets. Paths are relative to the fleet state root.
 
+The operator account must already be able to traverse and read each
+checkout. The service sees `/home` read-only, so checkouts there are
+supported without making home directories writable. Keep managed
+configuration and state under the fleet state root.
+
 When the operator has placed the first valid registry at
 `/var/lib/tools-programmer-review-fleet/private/registry.json`, start the
 service once with `sudo systemctl start tools-programmer-review-fleet.service`.
