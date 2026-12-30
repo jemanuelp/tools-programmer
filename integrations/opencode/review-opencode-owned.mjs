@@ -262,16 +262,26 @@ export function createOpenCodeOwnedReview({
           same(item.report, binding, reportKeys))) throw Error("Invalid persisted review")
     const finished = new Set(saved.results.map(result => result.reviewer))
     const unfinished = saved.reviewers.filter(id => !finished.has(id)).sort()
+    let partialSnapshot = false
     if (unfinished.length) {
-      if (await readTerminalFailure(binding) !== true) return { state: "awaiting_results" }
-      if (!saved.results.length) return { state: "review_failed" }
+      const terminal = await readTerminalFailure(binding)
+      if (terminal !== true) {
+        if (!historical || !saved.results.length) return { state: "awaiting_results" }
+        // A missing transcript marker cannot distinguish an interrupted run
+        // from an active one. Replay its saved evidence without finalizing it.
+        partialSnapshot = true
+      } else if (!saved.results.length) return { state: "review_failed" }
     }
     const required = localRecovery ? binding.required_reviewers : plan.required
     const missing = required.filter(id => !saved.reviewers.includes(id)).sort()
     const ordered = [...saved.results].sort((a, b) => a.reviewer < b.reviewer ? -1 : 1)
+    const text = reportText(binding, ordered, missing, unfinished, localRecovery) +
+      (partialSnapshot ? "\n\nSaved snapshot only. This run may still be active or may have been interrupted. No reviewers were restarted." : "")
+    const identity = `tools-programmer/native-review/v1\0${JSON.stringify(binding)}` +
+      (partialSnapshot ? `\0partial\0${JSON.stringify(ordered.map(item => item.reviewer))}` : "")
     const message = {
-      id: "msg_" + createHash("sha256").update(`tools-programmer/native-review/v1\0${JSON.stringify(binding)}`).digest("hex"),
-      text: reportText(binding, ordered, missing, unfinished, localRecovery),
+      id: "msg_" + createHash("sha256").update(identity).digest("hex"),
+      text,
       resume: true,
     }
     if (Buffer.byteLength(message.text) > 128 << 10) throw Error("Review report is too large for native delivery")

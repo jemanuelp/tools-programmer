@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 from probe_opencode_report_delivery import Lab, fake_github_cli, fake_provider, wait_for
 
 
-def probe(binary, executable, temp_root):
+def probe(binary, executable, temp_root, *, lose_record_ack=False):
     with tempfile.TemporaryDirectory(prefix="tp-discovered-", dir=temp_root) as folder, fake_provider() as (url, calls):
         root = Path(folder)
         state = root / "state"
@@ -41,6 +41,21 @@ def probe(binary, executable, temp_root):
             config["plugins"] = [{"package": str(plugin), "options": options}]
             if index == 0:
                 assert cli(lab, ["project", "list"]) == []
+            if index == 0 and lose_record_ack:
+                wrapper = checkout / "storage-fixture"
+                wrapper.write_text(
+                    "#!/usr/bin/python3\nimport subprocess, sys\n"
+                    f"command = [{str(executable)!r}, *sys.argv[1:]]\n"
+                    "record = sys.argv[5] == 'record'\n"
+                    "result = subprocess.run(command, stdout=subprocess.DEVNULL if record else None)\n"
+                    "sys.exit(result.returncode or int(record))\n"
+                )
+                wrapper.chmod(0o700)
+                fault_options = {**options, "discoveredReviewStorage": {
+                    **options["discoveredReviewStorage"], "executable": str(wrapper),
+                }}
+                config_path.write_text(json.dumps({**config, "plugins": [{"package": str(plugin), "options": fault_options}]}))
+            elif index == 0:
                 # Interrupt only delivery, not resolution, dispatch or writes.
                 # The second startup uses the same production plugin unwrapped.
                 fault = checkout / "fixture-plugin"
@@ -85,7 +100,10 @@ def probe(binary, executable, temp_root):
                 selector = open_selector(origin)
                 assert calls.count("reviewer") == index
                 assert storage("list", session=session_id, repository=repository) == []
-                answer = {"answer": {"reviewers": ["review/risk" if index == 0 else "review/issue-fit"]}}
+                reviewers = ["review/risk" if index == 0 else "review/issue-fit"]
+                if index == 0 and lose_record_ack:
+                    reviewers.append("review/issue-fit")
+                answer = {"answer": {"reviewers": reviewers}}
                 lab.api(selector + "/reply", answer)
                 try:
                     lab.api(selector + "/reply", answer)
@@ -128,7 +146,11 @@ def probe(binary, executable, temp_root):
                     binding, = storage("list", session=session_id, repository=repository)
                     assert binding["candidate_sha"] in report["text"]
                     assert "not to the current PR state" in report["text"]
-                    assert "required reviewer not selected: review/issue-fit" in report["text"]
+                    if lose_record_ack:
+                        assert "Partial: no saved result for selected reviewer: review/issue-fit." in report["text"]
+                        assert "Saved snapshot only" in report["text"]
+                    else:
+                        assert "required reviewer not selected: review/issue-fit" in report["text"]
                     assert reports(control) == [] and not marker.exists()
                     assert calls.count("reviewer") == 1
             completed_sessions.append((repository, session_id))
@@ -139,8 +161,8 @@ def probe(binary, executable, temp_root):
             saved, = storage("read", repository=repository, binding=binding)["results"]
             assert saved["report"]["issue"] == repository + "#1"
         assert cli(lab, ["project", "list"]) == []
-        print("Two unregistered repositories with the same short name and PR shared one database; "
-              "cancellation, duplicate submission, repository/session isolation and offline restart recovery verified.")
+        scenario = "partial snapshot after lost record acknowledgment" if lose_record_ack else "complete saved report"
+        print(f"Offline restart recovery verified: {scenario}; cancellation, duplicate submission and repository/session isolation verified.")
 
 
 if __name__ == "__main__":
@@ -149,4 +171,6 @@ if __name__ == "__main__":
     parser.add_argument("--tools-programmer", type=Path, required=True)
     parser.add_argument("--temp-root", type=Path, required=True)
     args = parser.parse_args()
-    probe(args.opencode.resolve(strict=True), args.tools_programmer.resolve(strict=True), args.temp_root)
+    binary, executable = args.opencode.resolve(strict=True), args.tools_programmer.resolve(strict=True)
+    probe(binary, executable, args.temp_root)
+    probe(binary, executable, args.temp_root, lose_record_ack=True)
