@@ -25,6 +25,7 @@ type SyncResult struct {
 	Skill       skillsync.Result             `json:"skill"`
 	Integration mcpinstall.IntegrationResult `json:"integration"`
 	MCP         mcpinstall.Result            `json:"mcp"`
+	Review      *mcpinstall.ReviewSyncResult `json:"review,omitempty"`
 	FailedStep  string                       `json:"failed_step,omitempty"`
 }
 
@@ -61,8 +62,13 @@ func runSync(ctx context.Context, path, command string, args []string) (SyncResu
 		return r, err
 	}
 	if target == "opencode-v2" {
-		r.FailedStep = "integration preflight"
-		return r, core.Fail("integration_unavailable", "OpenCode V2 2.2.5 is a published candidate, but this binary has no V2 adapter; complete issue #61 and validate with #50 before V2 setup; no setup files were changed")
+		result, err := mcpinstall.SyncOpenCodeReviews(database)
+		r.Review = &result
+		if err != nil {
+			r.FailedStep = "OpenCode review setup"
+			return r, syncFailure(r.FailedStep, err)
+		}
+		return r, nil
 	}
 	for _, preflight := range []func() error{
 		skillsync.Preflight,

@@ -216,7 +216,7 @@ export async function installOpenCodeOwnedReview(ctx, {
       return messages.find(message => message.id === id) ?? null
     },
   })
-  return installOpenCodeReviewCommands(ctx, { resolve, workflow, onError, installedEntry })
+  return installOpenCodeReviewCommands(ctx, { resolve, workflow, onError, installedEntry, discoveryRecovery: !!discoverRepository })
 }
 
 export default {

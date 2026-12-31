@@ -21,7 +21,7 @@ func TestSyncHostPreflightRejectsBeforeWrites(t *testing.T) {
 		{"overflow", "while :; do printf '1234567890'; done", "opencode", "host_probe"},
 		{"overflow after valid prefix", "printf '1.18.30'; i=0; while [ \"$i\" -lt 8192 ]; do printf ' '; i=$((i+1)); done", "opencode", "host_probe"},
 		{"V1 only for V2", "echo 1.18.30", "opencode-v2", "host_version"},
-		{"V2 bundle unavailable", "echo 2.2.5", "opencode-v2", "integration_unavailable"},
+		{"unsupported earlier V2", "echo 2.2.5", "opencode-v2", "host_version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := isolatedSyncHome(t)

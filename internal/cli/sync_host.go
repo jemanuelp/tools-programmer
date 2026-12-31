@@ -37,7 +37,7 @@ func (w *probeOutput) Write(p []byte) (int, error) {
 func checkSyncHost(ctx context.Context, target, selected string) error {
 	expected := "1.18.30"
 	if target == "opencode-v2" {
-		expected = "2.2.5"
+		expected = "2.6.6"
 	}
 	next := "; select the matching installed executable with --opencode-bin ABSOLUTE_PATH; no setup files were changed"
 	if selected == "" {
@@ -66,6 +66,9 @@ func checkSyncHost(ctx context.Context, target, selected string) error {
 		return core.Fail("host_probe", "expected "+target+" "+expected+", detected unavailable version (probe failed, timed out or exceeded output limit)"+next)
 	}
 	version := strings.TrimSpace(string(output.data))
+	if target == "opencode-v2" {
+		version = strings.TrimPrefix(version, "opencode v")
+	}
 	if !hostVersionOutput.MatchString(version) {
 		return core.Fail("host_probe", "expected "+target+" "+expected+", detected invalid or ambiguous version output"+next)
 	}

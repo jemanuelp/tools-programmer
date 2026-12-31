@@ -8,7 +8,7 @@ const formPattern = /^frm_[A-Za-z0-9]{1,120}$/
 // The model is not given a submit tool. The only dispatch trigger is a
 // settled OpenCode form read back from the originating session.
 export async function installOpenCodeReviewCommands(ctx, {
-  previewOnly = false,
+  previewOnly = false, discoveryRecovery = false,
   resolve, workflow, installedEntry = false, intervalMs = 250, timeoutMs = 120_000, onError = () => {},
 }) {
   const abort = new AbortController()
@@ -139,7 +139,10 @@ export async function installOpenCodeReviewCommands(ctx, {
       description: "Recover saved review reports for this session without starting reviewers.",
       async execute({ sessionID, prompt }) {
         if (prompt?.text?.trim()) throw Error("Usage: /tp-review-recover")
-        await recover(sessionID)
+        const result = await recover(sessionID)
+        if (discoveryRecovery && result.status === "recovered" && result.runs.length === 0) {
+          await ctx.session.synthetic({ sessionID, resume: true, text: "No saved reviews for this repository and session." })
+        }
       },
     })
   })
