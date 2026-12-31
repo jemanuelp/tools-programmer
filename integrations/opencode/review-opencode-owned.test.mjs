@@ -4,6 +4,46 @@ import { createOpenCodeOwnedReview, isTerminalReviewerFailure, NativeReviewRepor
   parseNativeReviewerCriteria, reviewFailureDetail,
   reviewFailureStage, reviewStage } from "./review-opencode-owned.mjs"
 
+test("offline partial recovery does not consume the complete report's delivery identity", async () => {
+  const reviewers = ["review/issue-fit", "review/risk"]
+  const binding = {
+    session: "ses_origin", run: "frm_confirmed", project: "owner/repo", pr: 12, issue: "owner/repo#1",
+    effective_base_sha: "a".repeat(40), candidate_sha: "b".repeat(40), criteria_revision: "r1",
+    required_reviewers: reviewers,
+  }
+  const results = []
+  const messages = new Map()
+  const workflow = createOpenCodeOwnedReview({
+    async verifyLocalRecovery() {},
+    async list() { return [binding] },
+    async read() { return { binding, reviewers, results } },
+    async readMessage(_session, id) { return messages.get(id) ?? null },
+    async deliver(_session, message) {
+      assert.ok(!messages.has(message.id), "duplicate delivery")
+      messages.set(message.id, { ...message, type: "synthetic" })
+      return message
+    },
+    async execute() { assert.fail("recovery must not launch a reviewer") },
+    async resolveCurrent() { assert.fail("recovery must not request current metadata") },
+  })
+  const recover = async () => (await workflow.recoverOrigin(binding.session))[0]
+  assert.equal((await recover()).state, "awaiting_results")
+  const save = reviewer => results.push({ reviewer, report: {
+    ...binding, criteria: [{ id: "C1", status: "unverified", evidence: [] }],
+  } })
+  save(reviewers[0])
+  const partial = await recover()
+  assert.equal(partial.state, "delivered")
+  assert.match(messages.get(partial.messageID).text, /Saved snapshot only/)
+  assert.deepEqual(await recover(), partial)
+  save(reviewers[1])
+  const complete = await recover()
+  assert.equal(complete.state, "delivered")
+  assert.notEqual(complete.messageID, partial.messageID)
+  assert.doesNotMatch(messages.get(complete.messageID).text, /Saved snapshot only|Partial:/)
+  assert.deepEqual(await recover(), complete)
+})
+
 test("validates reviewer criteria with fixed, non-disclosing failure reasons", async () => {
   const good = { id: "C1", status: "met", evidence: ["fixture.go:1"], checks: [] }
   for (const row of [good, { ...good, status: "unverified", evidence: [] }]) {

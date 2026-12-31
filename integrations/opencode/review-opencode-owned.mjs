@@ -104,7 +104,7 @@ export function parseNativeReviewerCriteria(text, expectedIDs) {
   return criteria
 }
 
-function projectBinding(source) {
+function projectBinding(source, localRecovery) {
   if (typeof source?.session !== "string" || !originID.test(source.session) ||
       typeof source.run !== "string" || !formID.test(source.run) ||
       !Number.isSafeInteger(source.pr) || source.pr < 1 ||
@@ -113,10 +113,19 @@ function projectBinding(source) {
       reportKeys.filter(key => key !== "pr").some(key => typeof source[key] !== "string" || !source[key])) {
     throw Error("Invalid OpenCode review binding")
   }
-  return Object.fromEntries(bindingKeys.map(key => [key, source[key]]))
+  const binding = Object.fromEntries(bindingKeys.map(key => [key, source[key]]))
+  if (localRecovery) {
+    const required = source.required_reviewers ?? source.required
+    if (!validIDs(required) || !required.length || required.length > 32 ||
+        !required.every(id => id.length <= 128 && reviewerID.test(id))) {
+      throw Error("Invalid required reviewer snapshot")
+    }
+    binding.required_reviewers = [...required].sort()
+  }
+  return binding
 }
 
-function reportText(binding, results, missing, unfinished) {
+function reportText(binding, results, missing, unfinished, historical) {
   // OpenCode also passes synthetic transcript text to the origin model.
   // Keep model-authored prose out of that input; the full evidence stays in
   // the exact-revision result store.
@@ -135,6 +144,7 @@ function reportText(binding, results, missing, unfinished) {
   return `## Review report for PR #${binding.pr}\n\n` +
     `Head: \`${binding.candidate_sha}\` · Effective base: \`${binding.effective_base_sha}\` · ` +
     `Criteria: \`${binding.criteria_revision}\`\n\n` +
+    (historical ? "This report applies only to the saved revisions above, not to the current PR state.\n\n" : "") +
     (unfinished.length ? `Partial: no saved result for selected reviewer${unfinished.length === 1 ? "" : "s"}: ${unfinished.join(", ")}.\n\n` : "") +
     (missing.length ? `Incomplete: required reviewer not selected: ${missing.join(", ")}.\n\n` : "") +
     `${sections.join("\n\n")}\n\nFull evidence is saved in Tools Programmer.`
@@ -142,12 +152,16 @@ function reportText(binding, results, missing, unfinished) {
 
 // This adapter executes storage-only commands. The OpenCode host owns form
 // readback, reviewer execution, revision observation and transcript delivery.
-export function nativeReviewPersistence({ executable, db }) {
+export function nativeReviewPersistence({ executable, db, discoverRepository }) {
   if (typeof executable !== "string" || !isAbsolute(executable) ||
       typeof db !== "string" || !isAbsolute(db)) throw Error("Use absolute native review storage paths")
   function call(action, input) {
+    const repository = discoverRepository?.()
+    if (discoverRepository && (!repository || (input.binding && input.binding.project !== repository))) {
+      throw Error("Review storage outside the discovered repository")
+    }
     return new Promise((resolve, reject) => {
-      const child = execFile(executable, ["--db", db, "review", "native", action],
+      const child = execFile(executable, ["--db", db, "review", repository ? "discovered" : "native", action],
         { env: { LANG: "C.UTF-8" }, timeout: 5000, maxBuffer: 4 << 20 }, (error, stdout) => {
           if (error) {
             if (action === "record" && Number.isInteger(error.code)) {
@@ -162,7 +176,7 @@ export function nativeReviewPersistence({ executable, db }) {
           try { resolve(JSON.parse(stdout).data) } catch (err) { reject(err) }
         })
       child.stdin.on("error", () => {})
-      child.stdin.end(JSON.stringify(input))
+      child.stdin.end(JSON.stringify(repository ? { ...input, repository } : input))
     })
   }
   return {
@@ -215,8 +229,11 @@ export function configuredNativeReviewStorage({ executable, database, project, r
 
 export function createOpenCodeOwnedReview({
   readForm, resolveCurrent, submit, execute, record, read, list, deliver, readMessage,
-  readTerminalFailure = async () => false,
+  readTerminalFailure = async () => false, verifyLocalRecovery,
 }) {
+  const localRecovery = typeof verifyLocalRecovery === "function"
+  const sameRequired = (a, b) => Array.isArray(a) && Array.isArray(b) &&
+    a.length === b.length && a.every((id, i) => id === b[i])
   class RevisionChanged extends Error {}
   async function current(binding) {
     const plan = await resolveCurrent(binding)
@@ -224,28 +241,47 @@ export function createOpenCodeOwnedReview({
     if (!validIDs(plan.allowed) || !validIDs(plan.required) || !plan.required.length ||
         !plan.allowed.every(id => reviewerID.test(id)) ||
         !plan.required.every(id => plan.allowed.includes(id))) throw Error("Invalid review plan")
+    if (localRecovery && !sameRequired([...plan.required].sort(), binding.required_reviewers)) {
+      throw new RevisionChanged("Required reviewers changed")
+    }
     return plan
   }
-  async function recover(input) {
-    const binding = projectBinding(input)
-    const plan = await current(binding)
+  async function recover(input, fromHistory = false) {
+    const binding = projectBinding(input, localRecovery)
+    // Explicit recovery can replay saved evidence, not certify a current PR.
+    // Dispatch and automatic delivery still require live revision validation.
+    const historical = localRecovery && fromHistory
+    if (historical) await verifyLocalRecovery(binding)
+    const plan = historical ? null : await current(binding)
     const saved = await read(binding)
     if (!same(saved?.binding, binding, bindingKeys) || !validIDs(saved?.reviewers) ||
-        !saved.reviewers.length || !saved.reviewers.every(id => plan.allowed.includes(id)) ||
+        (localRecovery && !sameRequired(saved.binding.required_reviewers, binding.required_reviewers)) ||
+        !saved.reviewers.length || !saved.reviewers.every(id => reviewerID.test(id) && (!plan || plan.allowed.includes(id))) ||
         !Array.isArray(saved.results) || !validIDs(saved.results.map(item => item?.reviewer)) ||
         !saved.results.every(item => saved.reviewers.includes(item.reviewer) &&
           same(item.report, binding, reportKeys))) throw Error("Invalid persisted review")
     const finished = new Set(saved.results.map(result => result.reviewer))
     const unfinished = saved.reviewers.filter(id => !finished.has(id)).sort()
+    let partialSnapshot = false
     if (unfinished.length) {
-      if (await readTerminalFailure(binding) !== true) return { state: "awaiting_results" }
-      if (!saved.results.length) return { state: "review_failed" }
+      const terminal = await readTerminalFailure(binding)
+      if (terminal !== true) {
+        if (!historical || !saved.results.length) return { state: "awaiting_results" }
+        // A missing transcript marker cannot distinguish an interrupted run
+        // from an active one. Replay its saved evidence without finalizing it.
+        partialSnapshot = true
+      } else if (!saved.results.length) return { state: "review_failed" }
     }
-    const missing = plan.required.filter(id => !saved.reviewers.includes(id)).sort()
+    const required = localRecovery ? binding.required_reviewers : plan.required
+    const missing = required.filter(id => !saved.reviewers.includes(id)).sort()
     const ordered = [...saved.results].sort((a, b) => a.reviewer < b.reviewer ? -1 : 1)
+    const text = reportText(binding, ordered, missing, unfinished, localRecovery) +
+      (partialSnapshot ? "\n\nSaved snapshot only. This run may still be active or may have been interrupted. No reviewers were restarted." : "")
+    const identity = `tools-programmer/native-review/v1\0${JSON.stringify(binding)}` +
+      (partialSnapshot ? `\0partial\0${JSON.stringify(ordered.map(item => item.reviewer))}` : "")
     const message = {
-      id: "msg_" + createHash("sha256").update(`tools-programmer/native-review/v1\0${JSON.stringify(binding)}`).digest("hex"),
-      text: reportText(binding, ordered, missing, unfinished),
+      id: "msg_" + createHash("sha256").update(identity).digest("hex"),
+      text,
       resume: true,
     }
     if (Buffer.byteLength(message.text) > 128 << 10) throw Error("Review report is too large for native delivery")
@@ -258,13 +294,14 @@ export function createOpenCodeOwnedReview({
       return true
     }
     if (await visible()) return { state: "delivered", messageID: message.id }
-    await current(binding)
+    if (historical) await verifyLocalRecovery(binding)
+    else await current(binding)
     const delivery = await deliver(binding.session, message)
     if (delivery?.id !== message.id) throw Error("Native report delivery was not acknowledged")
     return { state: await visible() ? "delivered" : "delivery_pending", messageID: message.id }
   }
   async function run(input) {
-    const binding = projectBinding(input)
+    const binding = projectBinding(input, localRecovery)
     const form = await readForm(binding.session, binding.run)
     if (form?.id !== binding.run || form.sessionID !== binding.session) throw Error("Native form binding mismatch")
     if (["pending", "cancelled"].includes(form.state?.status)) return { state: form.state.status }
@@ -303,7 +340,7 @@ export function createOpenCodeOwnedReview({
     const outcomes = []
     for (const binding of bindings) {
       try {
-        outcomes.push({ run: binding.run, ...await recover(binding) })
+        outcomes.push({ run: binding.run, ...await recover(binding, true) })
       } catch (error) {
         outcomes.push({ run: binding.run, state: error instanceof RevisionChanged ? "revision_changed" : "recovery_failed" })
       }

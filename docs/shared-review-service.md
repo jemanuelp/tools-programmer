@@ -261,7 +261,7 @@ It does not switch the existing shared service to the preview.
 
 ### Opt-in OpenCode server plugin
 
-**Discovery preview:** With `discoverProjects: true` in the server plugin
+**Opt-in discovery:** With `discoverProjects: true` in the server plugin
 options, `/tp-review PR_NUMBER` can open the selector from an unregistered
 GitHub checkout. For the terminal form compatibility plugin, use
 `terminalFormSync: true` and `discoverProjects: true` in its options. This is
@@ -270,9 +270,19 @@ a development opt-in, not part of the default installation.
 Discovery uses the current trusted Git checkout and its single GitHub
 `origin`. The PR must still link one closing issue in the same repository
 with acceptance criteria, and the Git revisions must be available locally.
-Discovery shows a generic reviewer catalog. Submitting a preview does not run
-reviewers or store a report. Explicitly configured projects keep their current
-reviewers and workflow.
+Discovery shows a generic reviewer catalog. By default, submitting the preview
+does not run reviewers or store a report. To enable execution in a development
+profile, supply `discoveredReviewStorage` with absolute `executable` and `db`
+paths targeting the Tools Programmer binary and the existing user history
+database. Use the same database for every discovered checkout.
+
+Only confirming the selector saves a selection and starts the chosen reviewers.
+Results stay local and are delivered to the originating chat. From that chat,
+`/tp-review-recover` can deliver saved results without GitHub access or rerunning
+reviewers. Recovered reports identify the saved revisions, not the current PR
+state.
+Explicitly configured projects keep their current reviewers and storage routes.
+The default installer does not enable discovery execution yet.
 
 The separate `review-opencode-owned-plugin` package registers `/tp-review PR_NUMBER`
 and `/tp-review-recover` in the standard OpenCode conversation. Neither the
