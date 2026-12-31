@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 
 	"github.com/tailscale/hujson"
@@ -32,7 +33,16 @@ type reviewConfigEdit struct {
 // SyncOpenCodeReviews installs only the user-scoped review integration, not
 // OpenCode itself, the database, or any managed review service.
 func SyncOpenCodeReviews(database string) (ReviewSyncResult, error) {
+	return syncOpenCodeReviews(database, runtime.GOOS)
+}
+
+func syncOpenCodeReviews(database, platform string) (ReviewSyncResult, error) {
 	r := ReviewSyncResult{Database: database, Updated: []string{}}
+	// Staging and rollback rely on POSIX permission checks. Windows
+	// permission bits do not describe the ACLs that protect these files.
+	if platform == "windows" {
+		return r, core.Fail("unsupported_platform", "automatic OpenCode V2 review setup is not supported on Windows; use a supported non-Windows environment. No review configuration was changed")
+	}
 	for _, variable := range []string{"OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CLI_CONFIG_CONTENT"} {
 		if os.Getenv(variable) != "" {
 			return r, core.Fail("config_manual", "run setup without "+variable+" or use a separate OpenCode profile; no review configuration was changed")

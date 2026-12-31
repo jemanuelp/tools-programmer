@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"tools-programmer/internal/core"
@@ -14,6 +15,7 @@ import (
 
 func reviewSyncProfile(t *testing.T) (string, string) {
 	t.Helper()
+	requirePOSIXReviewProfile(t)
 	home := t.TempDir()
 	config := filepath.Join(home, "config")
 	t.Setenv("HOME", home)
@@ -26,6 +28,39 @@ func reviewSyncProfile(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	return dir, filepath.Join(home, "absent", "history.db")
+}
+
+func requirePOSIXReviewProfile(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("review configuration writes are unsupported on Windows")
+	}
+}
+
+func TestSyncOpenCodeReviewsRejectsWindowsWithoutWriting(t *testing.T) {
+	home := t.TempDir()
+	config := filepath.Join(home, "config")
+	server := filepath.Join(home, "server")
+	db := filepath.Join(home, "state", "history.db")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", config)
+	t.Setenv("OPENCODE_CONFIG_DIR", server)
+	// The platform error takes precedence over any profile-specific checks.
+	t.Setenv("OPENCODE_CONFIG", filepath.Join(home, "override.json"))
+	syncReviews := func(db string) (ReviewSyncResult, error) {
+		return syncOpenCodeReviews(db, "windows")
+	}
+	if runtime.GOOS == "windows" {
+		syncReviews = SyncOpenCodeReviews
+	}
+	result, err := syncReviews(db)
+	var failure *core.Error
+	if !errors.As(err, &failure) || failure.Code != "unsupported_platform" || len(result.Updated) != 0 {
+		t.Fatalf("expected platform rejection with no updates: %+v, %v", result, err)
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("setup touched the unsupported profile: %v (%v)", entries, err)
+	}
 }
 
 func requireReviewConfigConflict(t *testing.T, err error) {
@@ -173,6 +208,7 @@ func TestSyncOpenCodeReviewsRefusesRenamedLocalReviewPackage(t *testing.T) {
 }
 
 func TestPublishReviewConfigsRestoresTerminalAfterServerWriteFails(t *testing.T) {
+	requirePOSIXReviewProfile(t)
 	for _, tc := range []struct {
 		name     string
 		original []byte
@@ -214,6 +250,7 @@ func TestPublishReviewConfigsRestoresTerminalAfterServerWriteFails(t *testing.T)
 }
 
 func TestReviewConfigUndoPreservesLaterEdits(t *testing.T) {
+	requirePOSIXReviewProfile(t)
 	path := filepath.Join(t.TempDir(), "cli.json")
 	later := []byte(`{"theme":"changed"}`)
 	if err := os.WriteFile(path, later, 0600); err != nil {
