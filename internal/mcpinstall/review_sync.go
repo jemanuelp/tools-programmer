@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,6 +22,11 @@ type ReviewSyncResult struct {
 	Package  string   `json:"package"`
 	Database string   `json:"database"`
 	Updated  []string `json:"updated"`
+}
+
+type reviewConfigEdit struct {
+	path             string
+	original, update []byte
 }
 
 // SyncOpenCodeReviews installs only the user-scoped review integration, not
@@ -86,14 +93,14 @@ func SyncOpenCodeReviews(database string) (ReviewSyncResult, error) {
 					return r, err
 				}
 				if source != nil {
-					if _, err := reviewConfig(source, root, "", e.options, false); err != nil {
+					if _, err := reviewConfig(source, path, root, "", e.options, false); err != nil {
 						return r, err
 					}
 				}
 			}
 		}
 		// Preflight both destinations before staging or publishing either file.
-		if _, err = reviewConfig(e.source, root, filepath.Join(root, reviewPackage), e.options, true); err != nil {
+		if _, err = reviewConfig(e.source, e.path, root, filepath.Join(root, reviewPackage), e.options, true); err != nil {
 			return r, err
 		}
 	}
@@ -105,24 +112,72 @@ func SyncOpenCodeReviews(database string) (ReviewSyncResult, error) {
 		return r, err
 	}
 	// Publish terminal first so a new server entry never precedes its selector.
+	var writes []reviewConfigEdit
 	for _, i := range []int{1, 0} {
 		e := edits[i]
-		content, err := reviewConfig(e.source, root, r.Package, e.options, true)
+		content, err := reviewConfig(e.source, e.path, root, r.Package, e.options, true)
 		if err != nil {
 			return r, err
 		}
 		if bytes.Equal(content, e.source) {
 			continue
 		}
-		if err := replace(e.path, e.source, content); err != nil {
-			return r, err
-		}
-		r.Updated = append(r.Updated, e.path)
+		writes = append(writes, reviewConfigEdit{path: e.path, original: e.source, update: content})
 	}
-	return r, nil
+	err = publishReviewConfigs(&r, writes)
+	return r, err
 }
 
-func reviewConfig(source []byte, root, pkg string, options map[string]any, allowExisting bool) ([]byte, error) {
+func publishReviewConfigs(result *ReviewSyncResult, writes []reviewConfigEdit) error {
+	for i, edit := range writes {
+		if err := replace(edit.path, edit.original, edit.update); err != nil {
+			if i == 0 {
+				return err
+			}
+			// There are at most two writes, with the terminal first. Restore
+			// it only if it still contains the bytes written by this install.
+			if undoErr := writes[0].undo(); undoErr != nil {
+				return core.Fail("config_partial", "server configuration was not installed and terminal configuration could not be restored safely; inspect cli.json before retrying ("+err.Error()+"; "+undoErr.Error()+")")
+			}
+			result.Updated = result.Updated[:0]
+			return err
+		}
+		result.Updated = append(result.Updated, edit.path)
+	}
+	return nil
+}
+
+func (edit reviewConfigEdit) undo() error {
+	if edit.original != nil {
+		return replace(edit.path, edit.update, edit.original)
+	}
+	if err := checkPath(edit.path, false, false); err != nil {
+		return err
+	}
+	dir, err := os.OpenRoot(filepath.Dir(edit.path))
+	if err != nil {
+		return core.Fail("config_io", "cannot open terminal configuration directory")
+	}
+	defer dir.Close()
+	name := filepath.Base(edit.path)
+	info, err := dir.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return core.Fail("config_conflict", "terminal configuration changed during installation")
+	}
+	current, err := dir.ReadFile(name)
+	if err != nil || !bytes.Equal(current, edit.update) {
+		return core.Fail("config_conflict", "terminal configuration changed during installation")
+	}
+	if err := dir.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return core.Fail("config_io", "cannot remove the new terminal configuration")
+	}
+	return nil
+}
+
+func reviewConfig(source []byte, configPath, root, pkg string, options map[string]any, allowExisting bool) ([]byte, error) {
 	if source == nil {
 		source = []byte("{}\n")
 	}
@@ -169,7 +224,8 @@ func reviewConfig(source []byte, root, pkg string, options map[string]any, allow
 			switch {
 			case filepath.Base(filepath.Clean(name)) == reviewPackage,
 				filepath.Base(filepath.Clean(name)) == "review-chat-shared-plugin",
-				strings.HasPrefix(name, "tools-programmer-review-"):
+				strings.HasPrefix(name, "tools-programmer-review-"),
+				isLocalReviewPackage(name, configPath):
 				dir := filepath.Dir(name)
 				digest, versioned := strings.CutPrefix(filepath.Base(dir), "opencode-review-")
 				if !allowExisting || start >= 0 || filepath.Dir(dir) != root || !versioned || !digestPattern.MatchString(digest) ||
@@ -193,6 +249,45 @@ func reviewConfig(source []byte, root, pkg string, options map[string]any, allow
 		return spliceReviewConfig(source, at, at, append([]byte(prefix+"\n    "), entry...))
 	}
 	return spliceReviewConfig(source, at, at, []byte(prefix+"\n  \"plugins\": ["+string(entry)+"]"))
+}
+
+func isLocalReviewPackage(reference, configPath string) bool {
+	path := reference
+	if uri, err := url.Parse(reference); err == nil && uri.Scheme == "file" {
+		if uri.Opaque != "" || uri.User != nil || (uri.Host != "" && !strings.EqualFold(uri.Host, "localhost")) {
+			return false
+		}
+		path = filepath.FromSlash(uri.Path)
+		if drivePath, ok := strings.CutPrefix(path, string(filepath.Separator)); ok && filepath.VolumeName(drivePath) != "" {
+			path = drivePath
+		}
+	}
+	if !filepath.IsAbs(path) {
+		slashed := filepath.ToSlash(path)
+		if !strings.HasPrefix(slashed, "./") && !strings.HasPrefix(slashed, "../") {
+			return false // A package specifier is not a local directory.
+		}
+		path = filepath.Join(filepath.Dir(configPath), path)
+	}
+	// Identify renamed local copies without importing their modules or
+	// resolving an npm package. Manifests are untrusted and bounded.
+	const maxManifest = 1 << 20
+	manifest := filepath.Join(path, "package.json")
+	info, err := os.Stat(manifest)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxManifest {
+		return false
+	}
+	file, err := os.Open(manifest)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, maxManifest+1))
+	var metadata struct{ Name string }
+	if err != nil || len(raw) > maxManifest || json.Unmarshal(raw, &metadata) != nil {
+		return false
+	}
+	return metadata.Name == "tools-programmer-review-opencode-owned" || metadata.Name == "tools-programmer-review-chat-shared"
 }
 
 func spliceReviewConfig(source []byte, start, end int, entry []byte) ([]byte, error) {

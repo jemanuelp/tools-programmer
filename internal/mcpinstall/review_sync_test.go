@@ -2,7 +2,9 @@ package mcpinstall
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -120,5 +122,106 @@ func TestSyncOpenCodeReviewsRejectsManagedServerBindingInSiblingConfig(t *testin
 		if _, err := os.Lstat(filepath.Join(dir, file)); !os.IsNotExist(err) {
 			t.Fatalf("created %s before conflict: %v", file, err)
 		}
+	}
+}
+
+func TestSyncOpenCodeReviewsRefusesRenamedLocalReviewPackage(t *testing.T) {
+	for _, kind := range []string{"absolute", "relative", "file URL"} {
+		t.Run(kind, func(t *testing.T) {
+			dir, db := reviewSyncProfile(t)
+			plugin := filepath.Join(dir, "team review")
+			if err := os.Mkdir(plugin, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(plugin, "package.json"), []byte(`{"name":"tools-programmer-review-opencode-owned"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			reference := plugin
+			switch kind {
+			case "relative":
+				reference = "./team review"
+			case "file URL":
+				slashed := filepath.ToSlash(plugin)
+				if filepath.VolumeName(plugin) != "" {
+					slashed = "/" + slashed
+				}
+				reference = (&url.URL{Scheme: "file", Path: slashed}).String()
+			}
+			source, err := json.Marshal(map[string]any{"plugins": []any{map[string]any{
+				"package": reference,
+				"options": map[string]string{"checkout": dir, "project": "managed"},
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "opencode.jsonc")
+			if err := os.WriteFile(path, source, 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err = SyncOpenCodeReviews(db)
+			requireReviewConfigConflict(t, err)
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, source) {
+				t.Fatalf("managed configuration changed: %v", err)
+			}
+			for _, name := range []string{"cli.json", "tools-programmer-reviews"} {
+				if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+					t.Fatalf("created %s before conflict: %v", name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPublishReviewConfigsRestoresTerminalAfterServerWriteFails(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		original []byte
+	}{
+		{name: "new terminal config"},
+		{name: "existing terminal config", original: []byte("{\"theme\":\"example\"}\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			terminal := filepath.Join(dir, "cli.json")
+			if tc.original != nil {
+				if err := os.WriteFile(terminal, tc.original, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			blocked := filepath.Join(dir, "not-a-directory")
+			if err := os.WriteFile(blocked, []byte("untouched"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			server := filepath.Join(blocked, "opencode.jsonc")
+			result := ReviewSyncResult{}
+			err := publishReviewConfigs(&result, []reviewConfigEdit{
+				{path: terminal, original: tc.original, update: []byte(`{"plugins":[]}`)},
+				{path: server, update: []byte(`{"plugins":[]}`)},
+			})
+			var failure *core.Error
+			if !errors.As(err, &failure) || failure.Code != "config_path" || len(result.Updated) != 0 {
+				t.Fatalf("expected server path failure with no remaining changes: %+v, %v", result, err)
+			}
+			got, err := os.ReadFile(terminal)
+			if tc.original == nil && !os.IsNotExist(err) {
+				t.Fatalf("new terminal config was not removed: %v", err)
+			}
+			if tc.original != nil && (err != nil || !bytes.Equal(got, tc.original)) {
+				t.Fatalf("terminal config was not restored: %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestReviewConfigUndoPreservesLaterEdits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cli.json")
+	later := []byte(`{"theme":"changed"}`)
+	if err := os.WriteFile(path, later, 0600); err != nil {
+		t.Fatal(err)
+	}
+	edit := reviewConfigEdit{path: path, update: []byte(`{"plugins":[]}`)}
+	requireReviewConfigConflict(t, edit.undo())
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, later) {
+		t.Fatalf("later terminal edit changed: %q, %v", got, err)
 	}
 }
