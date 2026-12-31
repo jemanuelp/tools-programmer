@@ -49,17 +49,17 @@ def probe(binary, executable, temp_root):
                 origin = lab.session("Review install fixture")
                 control = lab.session("Unrelated session")
                 session_id = origin.rsplit("/", 1)[1]
-                if index == 0:
-                    lab.api(origin + "/command", {"name": "tp-review-recover", "text": ""})
-                    wait_for(lambda: any("No saved reviews" in msg.get("text", "") for msg in lab.messages(origin)),
-                             "First-use recovery did not report empty history")
-                    assert not db.exists()
                 terminal = pexpect.spawn(
                     str(binary), ["--server", lab.url, "--session", session_id], cwd=checkout,
                     env={**lab.env, "TERM": "xterm-256color"}, encoding="utf-8", dimensions=(48, 140), timeout=8,
                 )
                 try:
                     terminal.expect("Review install fixture")
+                    if index == 0:
+                        lab.api(origin + "/command", {"name": "tp-review-recover", "text": ""})
+                        terminal.expect("Review history")
+                        terminal.expect("No saved reviews")
+                        assert not db.exists() and not calls
                     terminal.send("/tp-review 83\r")
                     terminal.expect("Select reviewers")
                     form, = lab.api(origin + "/form")

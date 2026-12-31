@@ -141,7 +141,11 @@ export async function installOpenCodeReviewCommands(ctx, {
         if (prompt?.text?.trim()) throw Error("Usage: /tp-review-recover")
         const result = await recover(sessionID)
         if (discoveryRecovery && result.status === "recovered" && result.runs.length === 0) {
-          await ctx.session.synthetic({ sessionID, resume: true, text: "No saved reviews for this repository and session." })
+          await ctx.session.synthetic({
+            sessionID, resume: false,
+            metadata: { toolsProgrammerEmptyRecovery: Date.now() },
+            text: "No saved reviews for this repository and session.",
+          })
         }
       },
     })
