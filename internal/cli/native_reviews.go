@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -132,6 +133,11 @@ func runNativeReviewHistory(ctx context.Context, path string, args []string, inp
 		path, err = store.DefaultPath()
 		if err != nil {
 			return nil, err
+		}
+	}
+	if discovered && args[0] == "list" {
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return []json.RawMessage{}, nil
 		}
 	}
 	open := store.OpenExisting

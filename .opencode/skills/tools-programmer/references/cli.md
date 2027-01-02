@@ -40,13 +40,12 @@ version or proof of installed compatibility. Standalone component commands do
 not acquire this new host requirement. Earlier successful steps remain applied
 if a later step fails; no global rollback is promised.
 
-`sync opencode-v2 [--opencode-bin /absolute/host]` recognizes the published host
-candidate `2.2.5`, then rejects with `integration_unavailable` before setup writes
-until #61 supplies the V2 bundle. Do not report V2 setup or runtime compatibility
-as complete. Actual-host probe and coexistence evidence requires #50; #62 consumes
-it. A V1 composite rejects native V2 `plugins`/`mcp.servers` destinations rather
-than mixing adapters. Dedicated global config roots do not disable other
-discovery layers; target-specific V2 skill/config ownership remains pending.
+`sync opencode-v2 [--opencode-bin /absolute/host]` installs native review support
+for OpenCode `2.6.6`: server discovery and terminal selector sync. It does not
+install the V1 skill, tracking integration, or MCP components. It preserves
+unrelated settings and refuses to replace a managed review binding. It does not
+open the history database, provision credentials or services, or publish reviews.
+A V1 composite still rejects native V2 `plugins`/`mcp.servers` destinations.
 
 Windows uses a kill-on-close Job Object with suspended-root assignment before
 execution, without an uncontained fallback; Linux uses a process group. Native

@@ -261,11 +261,13 @@ It does not switch the existing shared service to the preview.
 
 ### Opt-in OpenCode server plugin
 
-**Opt-in discovery:** With `discoverProjects: true` in the server plugin
+For normal user-scoped setup, use `tools-programmer sync opencode-v2`. It
+installs discovery and terminal form sync without manual configuration.
+
+**Manual discovery preview:** With `discoverProjects: true` in the server plugin
 options, `/tp-review PR_NUMBER` can open the selector from an unregistered
 GitHub checkout. For the terminal form compatibility plugin, use
-`terminalFormSync: true` and `discoverProjects: true` in its options. This is
-a development opt-in, not part of the default installation.
+`terminalFormSync: true` and `discoverProjects: true` in its options.
 
 Discovery uses the current trusted Git checkout and its single GitHub
 `origin`. The PR must still link one closing issue in the same repository
@@ -282,7 +284,6 @@ Results stay local and are delivered to the originating chat. From that chat,
 reviewers. Recovered reports identify the saved revisions, not the current PR
 state.
 Explicitly configured projects keep their current reviewers and storage routes.
-The default installer does not enable discovery execution yet.
 
 The separate `review-opencode-owned-plugin` package registers `/tp-review PR_NUMBER`
 and `/tp-review-recover` in the standard OpenCode conversation. Neither the

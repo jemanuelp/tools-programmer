@@ -17,6 +17,27 @@ export function installFormSync(ctx, { schedule = scheduleRefresh, now = Date.no
   let visibleSession
   let visibleCheckout
   const tracked = new Map()
+  const shownRecovery = new Map()
+  // A non-resuming synthetic notice is enqueued, not added to the visible
+  // transcript. Use its scoped event instead of polling session messages.
+  const unsubscribe = discovery && ctx.data.listen?.(event => {
+    if (stopped || event.name !== "session.inbox.enqueued") return
+    const { sessionID, inboxID, item } = event.details?.data ?? {}
+    const route = ctx.ui.router.current()
+    const checkout = ctx.location?.directory
+    if (typeof checkout !== "string" || !checkout.startsWith("/") ||
+        route?.type !== "session" || route.sessionID !== sessionID ||
+        typeof inboxID !== "string" || item?.type !== "synthetic") return
+    const { text, metadata } = item.payload ?? {}
+    const recovery = metadata?.toolsProgrammerEmptyRecovery
+    const time = now()
+    if (text !== "No saved reviews for this repository and session." ||
+        !Number.isFinite(recovery) || Math.abs(time - recovery) >= 10_000) return
+    for (const [id, at] of shownRecovery) if (time - at >= 10_000) shownRecovery.delete(id)
+    if (shownRecovery.has(inboxID)) return
+    shownRecovery.set(inboxID, Math.max(time, recovery))
+    ctx.ui.toast.show({ title: "Review history", message: text })
+  })
   const cancel = schedule(async () => {
     const location = ctx.location
     const route = ctx.ui.router.current()
@@ -78,5 +99,5 @@ export function installFormSync(ctx, { schedule = scheduleRefresh, now = Date.no
       refreshing = false
     }
   })
-  return () => { stopped = true; cancel() }
+  return () => { stopped = true; cancel(); if (unsubscribe) unsubscribe() }
 }

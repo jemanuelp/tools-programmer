@@ -430,16 +430,26 @@ retain completed steps and report `failed_step`; they do not automatically roll
 back a successfully published plugin when MCP later fails. Standalone component
 commands retain their existing contracts and do not require an installed host.
 
-`sync opencode-v2 [--opencode-bin /absolute/path/to/host]` explicitly checks the
-published V2 **2.2.5** candidate, but then fails with `integration_unavailable`
-without setup writes: this binary has no V2 adapter. Issue #61 owns that bundle;
-issues #50/#62 own installed-host evidence and acceptance. This is **not** a
-complete or certified V2 setup. `opencode` and `opencode2` are published aliases,
-not automatic target selectors. `OPENCODE_CONFIG_DIR` changes a global root,
-not all discovered system/project/ancestor configuration. Skills still use their
-existing HOME-based destination; isolated V2 skill/config ownership and both
-sync-order acceptance remain pending those dependencies. No host, dependency,
-database or replacement state is installed by this preflight.
+For native reviews on OpenCode **2.6.6**, run this once as your normal user:
+
+```sh
+tools-programmer sync opencode-v2
+```
+
+Then open a trusted GitHub checkout in OpenCode with a working model and run
+`/tp-review PR_NUMBER`. Confirm the selector to start reviewers. Results stay
+local in the usual Tools Programmer history database and go to the originating
+chat. `/tp-review-recover` reads that session's saved results without rerunning
+reviewers. For private repositories, sign in with a GitHub CLI account that
+already has read access. Setup never requests or copies credentials.
+
+`--opencode-bin /absolute/path/to/opencode` selects an installed host explicitly.
+Setup installs the server and terminal review plugins together, preserves
+unrelated settings, and is safe to repeat. Existing custom or managed review
+entries are not replaced; use a separate user profile if the installer reports
+a conflict. No per-checkout setup, service, `sudo`, or GitHub publication is
+required. This V2 setup installs native reviews only, not the V1 skill, tracking
+integration, or MCP components.
 
 The Windows probe uses a kill-on-close Job Object and assigns its suspended root
 before resuming it; Linux uses an owned process group. Windows-native regression

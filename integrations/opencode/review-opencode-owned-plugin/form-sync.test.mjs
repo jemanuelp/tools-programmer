@@ -127,3 +127,48 @@ test("shows one saved failure after the original expiry window without writing t
     assert.equal(history.length, 2)
   } finally { stop() }
 })
+
+test("shows empty history from a scoped inbox event without refreshing idle messages", async () => {
+  let tick, receive, unsubscribed = false
+  let invalidations = 0, synchronizations = 0
+  const shown = []
+  const text = "No saved reviews for this repository and session."
+  const notice = (sessionID, inboxID, at) => ({
+    name: "session.inbox.enqueued",
+    details: { data: { sessionID, inboxID, item: {
+      type: "synthetic", payload: { text, metadata: { toolsProgrammerEmptyRecovery: at } },
+    } } },
+  })
+  const stop = installFormSync({
+    options: { discoverProjects: true, terminalFormSync: true },
+    location: { directory: "/checkout" },
+    ui: {
+      router: { current: () => ({ type: "session", sessionID: "ses_origin" }) },
+      toast: { show: value => shown.push(value) },
+    },
+    data: {
+      listen(fn) { receive = fn; return () => { unsubscribed = true } },
+      session: {
+        form: { invalidate() {}, async sync() {}, list: () => [] },
+        message: {
+          invalidate() { invalidations++ },
+          async sync() { synchronizations++ },
+        },
+      },
+    },
+  }, { now: () => 30_000, schedule(fn) { tick = fn; return () => {} } })
+  try {
+    await tick()
+    await tick()
+    receive(notice("ses_other", "msg_other", 29_000))
+    receive(notice("ses_origin", "msg_old", 1_000))
+    assert.deepEqual(shown, [])
+    receive(notice("ses_origin", "msg_recent", 29_000))
+    receive(notice("ses_origin", "msg_recent", 29_000))
+    await tick()
+    assert.deepEqual(shown, [{ title: "Review history", message: text }])
+    assert.equal(invalidations, 0)
+    assert.equal(synchronizations, 0)
+  } finally { stop() }
+  assert.equal(unsubscribed, true)
+})

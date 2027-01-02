@@ -117,7 +117,12 @@ async function githubRead(path, token) {
     redirect: "error", signal: AbortSignal.timeout(5000),
     headers: { Accept: "application/vnd.github+json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   })
-  if (!reply.ok) throw new Error(`GitHub read-only metadata unavailable (HTTP ${reply.status})`)
+  if (!reply.ok) {
+    const hint = !token && [401, 403, 404].includes(reply.status)
+      ? ". For a private repository, sign in to github.com with gh using an account that can read this repository."
+      : ""
+    throw new Error(`GitHub read-only metadata unavailable (HTTP ${reply.status})${hint}`)
+  }
   return reply.json()
 }
 
