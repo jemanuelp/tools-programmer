@@ -18,6 +18,26 @@ export function installFormSync(ctx, { schedule = scheduleRefresh, now = Date.no
   let visibleCheckout
   const tracked = new Map()
   const shownRecovery = new Map()
+  // A non-resuming synthetic notice is enqueued, not added to the visible
+  // transcript. Use its scoped event instead of polling session messages.
+  const unsubscribe = discovery && ctx.data.listen?.(event => {
+    if (stopped || event.name !== "session.inbox.enqueued") return
+    const { sessionID, inboxID, item } = event.details?.data ?? {}
+    const route = ctx.ui.router.current()
+    const checkout = ctx.location?.directory
+    if (typeof checkout !== "string" || !checkout.startsWith("/") ||
+        route?.type !== "session" || route.sessionID !== sessionID ||
+        typeof inboxID !== "string" || item?.type !== "synthetic") return
+    const { text, metadata } = item.payload ?? {}
+    const recovery = metadata?.toolsProgrammerEmptyRecovery
+    const time = now()
+    if (text !== "No saved reviews for this repository and session." ||
+        !Number.isFinite(recovery) || Math.abs(time - recovery) >= 10_000) return
+    for (const [id, at] of shownRecovery) if (time - at >= 10_000) shownRecovery.delete(id)
+    if (shownRecovery.has(inboxID)) return
+    shownRecovery.set(inboxID, Math.max(time, recovery))
+    ctx.ui.toast.show({ title: "Review history", message: text })
+  })
   const cancel = schedule(async () => {
     const location = ctx.location
     const route = ctx.ui.router.current()
@@ -53,23 +73,14 @@ export function installFormSync(ctx, { schedule = scheduleRefresh, now = Date.no
         // Reviewer generation alone can take two minutes after submission.
         else if (time - closedAt >= 300_000) tracked.delete(id)
       }
-      if (!messages || (!discovery && ![...tracked.values()].some(deadline => deadline !== null))) return
-      // A closed selector can precede its notice. Discovery also delivers
-      // empty-history notices without resuming the origin model.
+      if (!messages || ![...tracked.values()].some(deadline => deadline !== null)) return
+      // A closed selector can precede the notice reaching the transcript.
+      // Read for a short window; show the saved notice, never write another.
       messages.invalidate(session)
       await messages.sync(session)
       if (!stillVisible()) return
-      for (const [id, at] of shownRecovery) if (time - at >= 10_000) shownRecovery.delete(id)
       for (const notice of messages.list(session) ?? []) {
         if (notice.type !== "synthetic" || typeof notice.text !== "string") continue
-        const recovery = notice.metadata?.toolsProgrammerEmptyRecovery
-        if (discovery && typeof notice.id === "string" && Number.isFinite(recovery) &&
-            Math.abs(time - recovery) < 10_000 && !shownRecovery.has(notice.id) &&
-            notice.text === "No saved reviews for this repository and session.") {
-          shownRecovery.set(notice.id, Math.max(time, recovery))
-          ctx.ui.toast.show({ title: "Review history", message: notice.text })
-          continue
-        }
         const failure = notice.metadata?.toolsProgrammerReviewFailure
         const id = failure ?? notice.metadata?.toolsProgrammerSelectorExpiry
         const closedAt = tracked.get(id)
@@ -88,5 +99,5 @@ export function installFormSync(ctx, { schedule = scheduleRefresh, now = Date.no
       refreshing = false
     }
   })
-  return () => { stopped = true; cancel() }
+  return () => { stopped = true; cancel(); if (unsubscribe) unsubscribe() }
 }

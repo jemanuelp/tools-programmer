@@ -128,33 +128,47 @@ test("shows one saved failure after the original expiry window without writing t
   } finally { stop() }
 })
 
-test("shows fresh empty history once in the visible discovery session without a form", async () => {
-  let tick
-  let session = "ses_other"
+test("shows empty history from a scoped inbox event without refreshing idle messages", async () => {
+  let tick, receive, unsubscribed = false
+  let invalidations = 0, synchronizations = 0
   const shown = []
   const text = "No saved reviews for this repository and session."
-  const notice = (id, at) => ({ id, type: "synthetic", text, metadata: { toolsProgrammerEmptyRecovery: at } })
+  const notice = (sessionID, inboxID, at) => ({
+    name: "session.inbox.enqueued",
+    details: { data: { sessionID, inboxID, item: {
+      type: "synthetic", payload: { text, metadata: { toolsProgrammerEmptyRecovery: at } },
+    } } },
+  })
   const stop = installFormSync({
     options: { discoverProjects: true, terminalFormSync: true },
     location: { directory: "/checkout" },
     ui: {
-      router: { current: () => ({ type: "session", sessionID: session }) },
+      router: { current: () => ({ type: "session", sessionID: "ses_origin" }) },
       toast: { show: value => shown.push(value) },
     },
-    data: { session: {
-      form: { invalidate() {}, async sync() {}, list: () => [] },
-      message: {
-        invalidate() {}, async sync() {},
-        list: id => id === "ses_origin" ? [notice("msg_old", 1_000), notice("msg_recent", 29_000)] : [],
+    data: {
+      listen(fn) { receive = fn; return () => { unsubscribed = true } },
+      session: {
+        form: { invalidate() {}, async sync() {}, list: () => [] },
+        message: {
+          invalidate() { invalidations++ },
+          async sync() { synchronizations++ },
+        },
       },
-    } },
+    },
   }, { now: () => 30_000, schedule(fn) { tick = fn; return () => {} } })
   try {
     await tick()
-    assert.deepEqual(shown, [])
-    session = "ses_origin"
     await tick()
+    receive(notice("ses_other", "msg_other", 29_000))
+    receive(notice("ses_origin", "msg_old", 1_000))
+    assert.deepEqual(shown, [])
+    receive(notice("ses_origin", "msg_recent", 29_000))
+    receive(notice("ses_origin", "msg_recent", 29_000))
     await tick()
     assert.deepEqual(shown, [{ title: "Review history", message: text }])
+    assert.equal(invalidations, 0)
+    assert.equal(synchronizations, 0)
   } finally { stop() }
+  assert.equal(unsubscribed, true)
 })
